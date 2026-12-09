@@ -1,0 +1,5 @@
+Catalog note
+
+Index this folder with `python -m src.rag index --data data-example`.
+Ask a question with `ask`, or start a local writer and use `draft` or `chat`.
+The sample figure in sample.txt is 17 percent so `check` can verify retrieval.

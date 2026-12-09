@@ -1,4 +1,4 @@
-"""Retrieval check against the committed example note.
+"""Retrieval check against the committed data-example note.
 
 Keep private questions out of this file. The index is written in a temporary
 directory and does not replace rag_index/.
@@ -13,7 +13,7 @@ from src.rag import engine
 from src.rag.engine import answer_question, embedding_model, index_catalog
 
 ROOT = Path(__file__).resolve().parents[2]
-EXAMPLES = ROOT / "examples"
+DATA_EXAMPLE = ROOT / "data-example"
 FIGURE = "17 percent"
 QUESTION = "What figure is in the sample note?"
 
@@ -26,7 +26,7 @@ def run_check() -> None:
         engine.DB_PATH = tmp_path / "catalog.duckdb"
         engine.MANIFEST_PATH = tmp_path / "manifest.json"
         try:
-            manifest = index_catalog(rebuild=True, data_dir=EXAMPLES)
+            manifest = index_catalog(rebuild=True, data_dir=DATA_EXAMPLE)
             assert int(manifest["chunk_count"]) > 0
             assert manifest["model_name"] == embedding_model()
             answer = answer_question(QUESTION, k=4)

@@ -48,6 +48,8 @@ When `RAG_LLM_MODEL` is unset, the client reads `GET /v1/models`. One id marked 
 
 You need Python 3.12 and [uv](https://docs.astral.sh/uv/). The indexer reads PDF, CSV, TSV, Parquet, Excel, Markdown, text, and JSON. `data/` and `rag_index/` are gitignored. A fresh clone has no index until you run `index`.
 
+`data-example/` is the committed starter corpus. Index it first. The Screens demo uses a larger local NASA set under `data/raw/` that is not in git: `hst_overview_fact_sheet.pdf`, `hubblefocusgalaxies.pdf`, and `earth_at_night_508.pdf`. Drop those into `data/raw/` yourself when you want the same PDF walkthrough.
+
 ```bash
 git clone https://github.com/rafaamarin/local-catalogue.git
 cd local-catalogue
@@ -60,7 +62,7 @@ cd local-catalogue
 ```powershell
 uv sync
 $env:RAG_EMBED_MODEL = "google/embeddinggemma-2"
-.venv\Scripts\python -m src.rag index --data examples
+.venv\Scripts\python -m src.rag index --data data-example
 .venv\Scripts\python -m src.rag ask "What figure is in the sample note?"
 $env:RAG_LLM_URL = "http://127.0.0.1:11434/v1/chat/completions"
 $env:RAG_LLM_MODEL = "google/medgemma-2-E4B-it"
@@ -76,7 +78,7 @@ In cmd, `set RAG_EMBED_MODEL=google/embeddinggemma-2`.
 ```bash
 uv sync
 export RAG_EMBED_MODEL=google/embeddinggemma-2
-.venv/bin/python -m src.rag index --data examples
+.venv/bin/python -m src.rag index --data data-example
 .venv/bin/python -m src.rag ask "What figure is in the sample note?"
 ```
 
@@ -100,7 +102,7 @@ Same catalog commands as macOS. The writer is Ollama, llama.cpp, or vLLM. `mlx-l
 ```bash
 uv sync
 export RAG_EMBED_MODEL=google/embeddinggemma-2
-.venv/bin/python -m src.rag index --data examples
+.venv/bin/python -m src.rag index --data data-example
 .venv/bin/python -m src.rag ask "What figure is in the sample note?"
 export RAG_LLM_URL=http://127.0.0.1:11434/v1/chat/completions
 export RAG_LLM_MODEL=google/medgemma-2-E4B-it
@@ -119,4 +121,4 @@ Ollama listens on port 11434. `RAG_LLM_MODEL` is the tag you started the server 
 
 Rebuild the index when the files change and when the embedding id changes. Chat keeps the last four turns, up to 4,000 characters, and loses them on exit. A short follow-up is searched with the previous question. In chat, `/help` lists `/sources`, `/open N`, `/thread`, `/index`, and `/quit`.
 
-`check` indexes `examples/` in a temporary directory. `investigate` and `read` filter a findings table under `data/processed/`. That table is not in the clone.
+`check` indexes `data-example/` in a temporary directory. `investigate` and `read` filter a findings table under `data/processed/`. That table is not in the clone.
