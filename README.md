@@ -2,7 +2,7 @@
 
 A local catalog you ask from the terminal. Your files stay on your machine. Search finds the passages that match a question. A local language model then writes a short cited paragraph from those pages.
 
-This repository is the skeleton: the indexer, the search index, and the chat loop. You bring the documents and the writer model.
+This repository is the skeleton: the indexer, the search index, and the chat loop. You bring the documents and you start the writer server. The embedding model we recommend is `google/embeddinggemma-2`. The writer we recommend is MedGemma 2, `google/medgemma-2-E4B-it`.
 
 Licensed under the MIT License. See [LICENSE](LICENSE).
 
@@ -10,9 +10,9 @@ Licensed under the MIT License. See [LICENSE](LICENSE).
 
 | Knob | Meaning |
 | --- | --- |
-| `RAG_EMBED_MODEL` | Text embedding id. Example: `org/your-embedding-model`. |
+| `RAG_EMBED_MODEL` | Text embedding id. Recommended: `google/embeddinggemma-2`. |
 | `RAG_LLM_URL` | Completion URL. Default `http://127.0.0.1:8080/v1/chat/completions`. |
-| `RAG_LLM_MODEL` | The `model` field. The same string the server was started with. Example: `your-writer-model`. |
+| `RAG_LLM_MODEL` | The `model` field. The same string the server was started with. Recommended: `google/medgemma-2-E4B-it`. |
 
 `ask` quotes retrieved text and does not call the writer. `draft` and `chat` send one HTTP request per question. You start the server. `python -m src.rag serve` does not start one.
 
@@ -31,15 +31,15 @@ cd local-catalogue
 
 ```powershell
 uv sync
-$env:RAG_EMBED_MODEL = "org/your-embedding-model"
+$env:RAG_EMBED_MODEL = "google/embeddinggemma-2"
 .venv\Scripts\python -m src.rag index --data examples
 .venv\Scripts\python -m src.rag ask "What figure is in the sample note?"
 $env:RAG_LLM_URL = "http://127.0.0.1:11434/v1/chat/completions"
-$env:RAG_LLM_MODEL = "your-writer-model"
+$env:RAG_LLM_MODEL = "google/medgemma-2-E4B-it"
 .venv\Scripts\python -m src.rag draft "What figure is in the sample note?"
 ```
 
-In cmd, `set RAG_EMBED_MODEL=org/your-embedding-model`.
+In cmd, `set RAG_EMBED_MODEL=google/embeddinggemma-2`.
 
 ## macOS
 
@@ -47,23 +47,23 @@ In cmd, `set RAG_EMBED_MODEL=org/your-embedding-model`.
 
 ```bash
 uv sync
-export RAG_EMBED_MODEL=org/your-embedding-model
+export RAG_EMBED_MODEL=google/embeddinggemma-2
 .venv/bin/python -m src.rag index --data examples
 .venv/bin/python -m src.rag ask "What figure is in the sample note?"
 ```
 
 ```bash
 uv sync --extra notebook
-.venv/bin/python -m mlx_lm.server --host 127.0.0.1 --port 8080 --model your-writer-model
+.venv/bin/python -m mlx_lm.server --host 127.0.0.1 --port 8080 --model google/medgemma-2-E4B-it
 ```
 
 ```bash
-export RAG_LLM_MODEL=your-writer-model
+export RAG_LLM_MODEL=google/medgemma-2-E4B-it
 .venv/bin/python -m src.rag draft "What figure is in the sample note?"
 .venv/bin/python -m src.rag chat
 ```
 
-`./local-catalogue` prints the how-to, then opens chat. `python -m src.notebook` needs `NOTEBOOK_LLM_MODEL` set to a local folder and `NOTEBOOK_EMBED_MODEL` set to an embedding id. The catalog client does not read those variables.
+`./local-catalogue` prints the how-to, then opens chat. `python -m src.notebook` needs `NOTEBOOK_LLM_MODEL` set to a local folder of MedGemma 2 (`google/medgemma-2-E4B-it` on disk) and `NOTEBOOK_EMBED_MODEL` set to `google/embeddinggemma-2`. The catalog client does not read those variables.
 
 ## Linux
 
@@ -71,23 +71,23 @@ Same catalog commands as macOS. The writer is Ollama, llama.cpp, or vLLM. `mlx-l
 
 ```bash
 uv sync
-export RAG_EMBED_MODEL=org/your-embedding-model
+export RAG_EMBED_MODEL=google/embeddinggemma-2
 .venv/bin/python -m src.rag index --data examples
 .venv/bin/python -m src.rag ask "What figure is in the sample note?"
 export RAG_LLM_URL=http://127.0.0.1:11434/v1/chat/completions
-export RAG_LLM_MODEL=your-writer-model
+export RAG_LLM_MODEL=google/medgemma-2-E4B-it
 .venv/bin/python -m src.rag draft "What figure is in the sample note?"
 ```
 
-Ollama listens on port 11434 and the model value is the tag you pass as `your-writer-model`. llama.cpp and vLLM usually listen on 8080 and 8000. Set `RAG_LLM_URL` to that server's `/v1/chat/completions`.
+Ollama listens on port 11434. `RAG_LLM_MODEL` is the tag you started the server with. The writer we recommend is MedGemma 2, `google/medgemma-2-E4B-it`. llama.cpp and vLLM usually listen on 8080 and 8000 and take that Hugging Face id. Set `RAG_LLM_URL` to that server's `/v1/chat/completions`.
 
 ## How a question is answered
 
 1. Split. Files become chunks with a path and a locator (`p. 12`, `rows:40-51`, `lines:1-12`).
-2. Embed. `RAG_EMBED_MODEL` runs through `transformers` on CPU, float32, text tower only, 768 numbers. Questions use the question-answering prefix. Pages use the document prefix. A snapshot already in the Hugging Face cache is used. Otherwise the first index downloads it.
+2. Embed. Recommended id: `google/embeddinggemma-2`. `RAG_EMBED_MODEL` runs through `transformers` on CPU, float32, text tower only, 768 numbers. Questions use the question-answering prefix (`task: question answering | query: `). Pages use the document prefix (`title: none | text: `). A snapshot already in the Hugging Face cache is used. Otherwise the first index downloads it.
 3. Search. DuckDB ranks chunks with an exact cosine scan. A second pass keeps rare tokens from the question, such as ids, filenames, and emails.
 4. Read. For each hit, the tool loads that page plus the page on either side, up to 6,000 characters.
-5. Write. Those pages go to the local server. A number guard drops any sentence whose figures are missing from the pages.
+5. Write. Those pages go to the local server. On Apple Silicon that server is `mlx-lm` started with `google/medgemma-2-E4B-it`. On Windows and Linux it is Ollama, llama.cpp, or vLLM started with that same model. A number guard drops any sentence whose figures are missing from the pages.
 
 Rebuild the index when the files change and when the embedding id changes. Chat keeps the last four turns, up to 4,000 characters, and loses them on exit. A short follow-up is searched with the previous question. In chat, `/help` lists `/sources`, `/open N`, `/thread`, `/index`, and `/quit`.
 

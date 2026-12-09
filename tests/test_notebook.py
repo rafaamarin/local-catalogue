@@ -35,13 +35,20 @@ SCAN_ROOTS = (
     ROOT / "src" / "rag" / "__main__.py",
     ROOT / "src" / "rag" / "draft.py",
 )
-BANNED = (
+# The notebook stays in-process. The catalog client is the HTTP writer.
+NOTEBOOK_BANNED = (
     "ollama",
     "llama_cpp",
     "llama.cpp",
     "mlx_vlm",
     "chat/completions",
     "httpx",
+)
+RAG_BANNED = (
+    "ollama",
+    "llama_cpp",
+    "llama.cpp",
+    "mlx_vlm",
 )
 
 
@@ -271,16 +278,21 @@ class SplitTest(unittest.TestCase):
 class MetalPathTest(unittest.TestCase):
     def test_sources_name_mlx_and_reject_external_servers(self) -> None:
         files = _python_files()
-        blob = "\n".join(path.read_text(encoding="utf-8") for path in files)
-        for banned in BANNED:
-            self.assertNotIn(banned, blob, banned)
+        notebook = [path for path in files if "notebook" in path.parts]
+        rag = [path for path in files if "notebook" not in path.parts]
+        notebook_blob = "\n".join(path.read_text(encoding="utf-8") for path in notebook)
+        rag_blob = "\n".join(path.read_text(encoding="utf-8") for path in rag)
+        for banned in NOTEBOOK_BANNED:
+            self.assertNotIn(banned, notebook_blob, banned)
+        for banned in RAG_BANNED:
+            self.assertNotIn(banned, rag_blob, banned)
         runtime = (ROOT / "src" / "notebook" / "runtime.py").read_text(encoding="utf-8")
         ingest = (ROOT / "src" / "notebook" / "ingest.py").read_text(encoding="utf-8")
         app = (ROOT / "src" / "notebook" / "app.py").read_text(encoding="utf-8")
         self.assertIn("mlx_lm.load", runtime)
         self.assertIn("mlx_lm.stream_generate", runtime)
         self.assertIn("apply_chat_template", runtime)
-        self.assertIn("mlx-embeddings", blob)
+        self.assertIn("mlx-embeddings", notebook_blob)
         self.assertIn("mlx_embeddings", runtime)
         self.assertIn("mx.clear_cache", runtime)
         self.assertIn("mx.clear_cache", ingest)

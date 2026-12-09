@@ -7,6 +7,7 @@ import re
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from textual.widgets import Button, Checkbox, Static
 
@@ -56,7 +57,21 @@ class LaunchTest(unittest.TestCase):
 
 
 async def _exercise(test: unittest.TestCase, path: Path, chunk_id: int) -> None:
+    def fake_embed(texts: list[str]) -> list[list[float]]:
+        return [_vector(0.2) for _text in texts]
+
+    def fake_generate(_messages: list[dict[str, str]]):
+        yield f"[ID: {chunk_id}] {ACTIVE_TOKEN} is in the active note."
+
     app = NotebookApp(path)
+    with (
+        patch("src.notebook.app.embed_texts", fake_embed),
+        patch("src.notebook.app.generate_stream", fake_generate),
+    ):
+        await _drive(test, app, path, chunk_id)
+
+
+async def _drive(test: unittest.TestCase, app: NotebookApp, path: Path, chunk_id: int) -> None:
     async with app.run_test(size=(120, 36)) as pilot:
         await pilot.pause()
         print("AREA", app.query_one("#sources").id)
