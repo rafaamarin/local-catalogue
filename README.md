@@ -46,7 +46,15 @@ Traces list the ranked hits with path, page, and cosine score so you can open th
 
 When `RAG_LLM_MODEL` is unset, the client reads `GET /v1/models`. One id marked loaded wins. If none are marked loaded and the list has one id, that id is sent. An empty list tells you to set `RAG_LLM_MODEL`. Otherwise the client raises and does not POST. Each writer request is one system message, one user message, `max_tokens` 512, and `chat_template_kwargs.enable_thinking` false so MedGemma 2 does not burn the budget on hidden reasoning.
 
-You need Python 3.12 and [uv](https://docs.astral.sh/uv/). The indexer reads PDF, CSV, TSV, Parquet, Excel, Markdown, text, and JSON. `data/` and `rag_index/` are gitignored. A fresh clone has no index until you run `index`.
+## Prerequisites
+
+Python 3.12 and [uv](https://docs.astral.sh/uv/). `RAG_EMBED_MODEL` is required for `index`, `ask`, `draft`, and `chat` — there is no default.
+
+The first `index` downloads the embedding model into `~/.cache/huggingface`. You need network once, Hub access for that id (account, license accept, and `hf auth login` when the repo is gated), and disk for the cache.
+
+`ask` needs only the embed model and an index. `draft` and `chat` also need a writer you install and start yourself: Ollama, llama.cpp, or vLLM on Windows/Linux; on Apple Silicon, `uv sync --extra notebook` and `mlx-lm` with enough unified memory for MedGemma 2 E4B.
+
+The indexer reads PDF, CSV, TSV, Parquet, Excel, Markdown, text, and JSON. `data/` and `rag_index/` are gitignored. A fresh clone has no index until you run `index`.
 
 `data-example/` is the committed starter corpus. Index it first. The Screens demo uses a larger local NASA set under `data/raw/` that is not in git: `hst_overview_fact_sheet.pdf`, `hubblefocusgalaxies.pdf`, and `earth_at_night_508.pdf`. Drop those into `data/raw/` yourself when you want the same PDF walkthrough.
 
