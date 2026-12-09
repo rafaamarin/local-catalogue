@@ -256,7 +256,7 @@ class GuardAndSteerTest(unittest.TestCase):
         text = buf.getvalue()
         self.assertIn("examples/sample-note.pdf", text)
         self.assertIn("Read p. 1 · examples/sample-note.pdf", text)
-        self.assertIn("The model did not answer (ConnectError).", text)
+        self.assertIn("The model did not answer (ConnectError:", text)
 
     def test_findings_draft_prints_the_failure_when_the_model_is_unreachable(self) -> None:
         from contextlib import redirect_stdout
@@ -279,7 +279,7 @@ class GuardAndSteerTest(unittest.TestCase):
             redirect_stdout(buf),
         ):
             main()
-        self.assertIn("The model did not answer (ConnectError).", buf.getvalue())
+        self.assertIn("The model did not answer (ConnectError:", buf.getvalue())
 
     def test_markdown_cannot_smuggle_a_percent_into_the_shown_reply(self) -> None:
         from src.rag.engine import Hit
@@ -409,7 +409,7 @@ class GuardAndSteerTest(unittest.TestCase):
         ):
             turn = _chat_turn("What figure was reported?")
         self.assertIn("Read p. 1 · examples/sample-note.pdf", turn.text)
-        self.assertIn("The model did not answer (RuntimeError).", turn.text)
+        self.assertIn("The model did not answer (RuntimeError: down).", turn.text)
         self.assertLess(turn.text.index("Read p. 1"), turn.text.index("The model did not answer"))
 
     def test_hypothesis_question_is_labeled_on_the_catalog_turn(self) -> None:
@@ -692,8 +692,8 @@ class MemoryTest(unittest.TestCase):
         ):
             turn = _chat_turn("What figure was reported?", recall=failed)
         self.assertIn("Read p. 1 · examples/sample-note.pdf", turn.text)
-        self.assertIn("The model did not answer (RuntimeError).", turn.text)
-        self.assertEqual(failed.turns[-1].answer, "The model did not answer (RuntimeError).")
+        self.assertIn("The model did not answer (RuntimeError: down).", turn.text)
+        self.assertEqual(failed.turns[-1].answer, "The model did not answer (RuntimeError: down).")
         self.assertEqual(failed.turns[-1].cited, ())
 
     def test_findings_turn_keeps_the_catalog_turn_and_guards_the_note(self) -> None:
@@ -761,8 +761,8 @@ class MemoryTest(unittest.TestCase):
             patch("src.rag.__main__.complete_chat", side_effect=boom),
         ):
             failed = _chat_turn("outcome=open", recall=recall)
-        self.assertIn("The model did not answer (RuntimeError).", failed.text)
-        self.assertEqual(recall.turns[-1].answer, "The model did not answer (RuntimeError).")
+        self.assertIn("The model did not answer (RuntimeError: down).", failed.text)
+        self.assertEqual(recall.turns[-1].answer, "The model did not answer (RuntimeError: down).")
         self.assertEqual(recall.turns[-1].cited, ())
         self.assertEqual(recall.turns[-1].question, "outcome=open")
 

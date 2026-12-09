@@ -44,7 +44,7 @@ Traces list the ranked hits with path, page, and cosine score so you can open th
 
 `ask` quotes retrieved text and does not call the writer. `draft` and `chat` send one HTTP request per question. You start the server. `python -m src.rag serve` does not start one.
 
-When `RAG_LLM_MODEL` is unset, the client reads `GET /v1/models`. One id marked loaded wins. If none are marked loaded and the list has one id, that id is sent. Otherwise the client raises and does not POST. Each writer request is one system message, one user message, and `max_tokens` 512.
+When `RAG_LLM_MODEL` is unset, the client reads `GET /v1/models`. One id marked loaded wins. If none are marked loaded and the list has one id, that id is sent. An empty list tells you to set `RAG_LLM_MODEL`. Otherwise the client raises and does not POST. Each writer request is one system message, one user message, `max_tokens` 512, and `chat_template_kwargs.enable_thinking` false so MedGemma 2 does not burn the budget on hidden reasoning.
 
 You need Python 3.12 and [uv](https://docs.astral.sh/uv/). The indexer reads PDF, CSV, TSV, Parquet, Excel, Markdown, text, and JSON. `data/` and `rag_index/` are gitignored. A fresh clone has no index until you run `index`.
 

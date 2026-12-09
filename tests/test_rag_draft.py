@@ -248,8 +248,15 @@ class RequestTest(unittest.TestCase):
             with patch("httpx.get") as get:
                 payload = completion_payload("system text", "user text")
             get.assert_not_called()
-            self.assertEqual(set(payload), {"model", "messages", "max_tokens"})
+            self.assertEqual(
+                set(payload),
+                {"model", "messages", "max_tokens", "chat_template_kwargs"},
+            )
             self.assertEqual(payload["max_tokens"], 512)
+            self.assertEqual(
+                payload["chat_template_kwargs"],
+                {"enable_thinking": False},
+            )
             self.assertEqual(payload["model"], "your-writer-model")
             self.assertEqual(
                 payload["messages"],
@@ -399,8 +406,12 @@ class RequestTest(unittest.TestCase):
                     self.assertRaises(RuntimeError) as caught,
                 ):
                     complete_chat("system text", "user text")
-                self.assertIn("RAG_LLM_MODEL", str(caught.exception))
-                self.assertIn("already be running", str(caught.exception))
+                message = str(caught.exception)
+                self.assertIn("RAG_LLM_MODEL", message)
+                if body.get("data") == []:
+                    self.assertIn("listed no models", message)
+                else:
+                    self.assertIn("already be running", message)
                 post.assert_not_called()
 
     def test_serve_does_not_start_a_server(self) -> None:

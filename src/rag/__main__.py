@@ -49,6 +49,12 @@ def _loaded_model_id() -> str:
         raise RuntimeError(_MODEL_REQUIRED) from exc
     chosen = _listed_model_id(body)
     if chosen is None:
+        data = body.get("data") if isinstance(body, dict) else None
+        if isinstance(data, list) and len(data) == 0:
+            raise RuntimeError(
+                "Server /v1/models listed no models. "
+                "Set RAG_LLM_MODEL to the model id the server was started with."
+            )
         raise RuntimeError(_MODEL_REQUIRED)
     return chosen
 
@@ -93,6 +99,9 @@ def completion_payload(system: str, user: str) -> dict:
             {"role": "user", "content": user},
         ],
         "max_tokens": 512,
+        # MedGemma 2 via mlx-lm otherwise spends the 512-token budget on
+        # reasoning and returns content=null (finish_reason=length).
+        "chat_template_kwargs": {"enable_thinking": False},
     }
 
 
@@ -335,7 +344,7 @@ def _catalog_turn(
         except SystemExit:
             return turn_type(panel, traces)
         except Exception as exc:
-            note = f"The model did not answer ({exc.__class__.__name__})."
+            note = f"The model did not answer ({exc.__class__.__name__}: {exc})."
             _remember(recall, question, note, ())
             return turn_type(shown(note, failed=True), traces)
         _remember(recall, question, paragraph, _cited_ids(paragraph, packed))
@@ -388,7 +397,7 @@ def _findings_turn(
         except SystemExit:
             return turn_type(shown, traces)
         except Exception as exc:
-            failure = f"The model did not answer ({exc.__class__.__name__})."
+            failure = f"The model did not answer ({exc.__class__.__name__}: {exc})."
             _remember(recall, line, failure, _mentioned_records(failure, accepted))
             return turn_type(
                 _explained(failure, shown, lambda text: explanation_text(text, failed=True)),
@@ -509,7 +518,7 @@ def main() -> None:
             try:
                 raw = complete_chat(SYSTEM, user_message_from_note(question, note))
             except Exception as exc:
-                print(draft_tail(f"The model did not answer ({exc.__class__.__name__})."))
+                print(draft_tail(f"The model did not answer ({exc.__class__.__name__}: {exc})."))
                 return
             paragraph = guard_text(
                 raw,
@@ -553,7 +562,7 @@ def main() -> None:
         except Exception as exc:
             print(
                 draft_reading(
-                    f"The model did not answer ({exc.__class__.__name__}).",
+                    f"The model did not answer ({exc.__class__.__name__}: {exc}).",
                     readings,
                     root,
                 )
