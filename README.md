@@ -4,7 +4,7 @@
 
 A local catalog you ask from the terminal. Your files stay on your machine. Search finds the passages that match a question. A local language model then writes a short cited paragraph from those pages.
 
-This repository is the skeleton: the indexer, the search index, and the chat loop. You bring the documents and you start the writer server. The embedding model we recommend is `google/embeddinggemma-2`. The writer we recommend is MedGemma 2, `google/medgemma-2-E4B-it`.
+This repository is the skeleton: the indexer, the search index, and the chat loop. You bring the documents and you start the writer server. The recommended embedding model is `google/embeddinggemma-2`. The recommended writer is MedGemma 2, `google/medgemma-2-E4B-it`.
 
 Licensed under the MIT License. See [LICENSE](LICENSE).
 
