@@ -6,6 +6,32 @@ This repository is the skeleton: the indexer, the search index, and the chat loo
 
 Licensed under the MIT License. See [LICENSE](LICENSE).
 
+## Screens
+
+One command, local PDFs, cited answers. [Watch the 22s demo](assets/demo.mp4).
+
+<video src="assets/demo.mp4" controls muted playsinline width="720"></video>
+
+`ask` returns the retrieved passages only. No writer call.
+
+![ask retrieval](assets/ask-retrieval.jpg)
+
+`draft` and `chat` write a short paragraph from those pages, with citations.
+
+![chat cited answer](assets/chat-cited-answer.jpg)
+
+Chat shows which pages it is reading while it works, then the explanation and the quotes.
+
+![chat hubble launch](assets/chat-hubble-launch.jpg)
+
+`draft` keeps the answer tight: retrieved text, page locators, and a score.
+
+![draft earth at night](assets/draft-earth-at-night.jpg)
+
+Traces list the ranked hits with path, page, and cosine score so you can open the source.
+
+![traces ranked hits](assets/traces-ranked-hits.jpg)
+
 ## Contract
 
 | Knob | Meaning |
