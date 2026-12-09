@@ -1,0 +1,1021 @@
+"""Index data/ and answer from retrieved chunks.
+
+No generative model. The answer quotes retrieved text and shows cosine
+similarity from DuckDB. ponytail: similarity is an exact scan
+(ORDER BY array_cosine_similarity), fine for a few tens of thousands of
+chunks. Upgrade path: an ANN index (FAISS or sqlite-vec) if the catalog
+grows past that.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+from dataclasses import dataclass
+from pathlib import Path
+
+import duckdb
+
+ROOT = Path(__file__).resolve().parents[2]
+DATA_DIR = ROOT / "data"
+INDEX_DIR = ROOT / "rag_index"
+DB_PATH = INDEX_DIR / "catalog.duckdb"
+MANIFEST_PATH = INDEX_DIR / "manifest.json"
+
+EMBED_DIM = 768
+_EMBED_EXAMPLE = "org/your-embedding-model"
+# Asymmetric retrieval. Documents get the document prefix; questions get the QA prefix.
+QUERY_PROMPT = "QuestionAnswering"
+DOCUMENT_PROMPT = "Document"
+
+# Long PDF sections still use the 1,400-character window in chunks.split_page.
+# Dataset tables group by study_label instead of that row window.
+TABLE_CHARS = 1100
+TEXT_CHARS = 1200
+# Cell tables are 2347 rows. Every other csv in this catalog is under 250.
+DATASET_ROW_CUTOFF = 1000
+MIN_PAGE_CHARS = 40
+EMAIL_RE = re.compile(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}")
+TOKEN_RE = re.compile(r"[A-Za-z0-9@][A-Za-z0-9@._:/+\-]{3,}")
+NAME_RE = re.compile(r"\b[A-Z][A-Za-záéíóúñ]{2,}(?:\s+[A-Z][A-Za-záéíóúñ]{2,})+\b")
+DOI_RE = re.compile(r"10\.\d{4,}/[A-Za-z0-9._()\-]+")
+
+TABLE_SUFFIXES = {".csv", ".tsv", ".parquet", ".xlsx"}
+TEXT_SUFFIXES = {".md", ".txt", ".json"}
+_STOP = {
+    "this",
+    "that",
+    "with",
+    "from",
+    "what",
+    "which",
+    "when",
+    "where",
+    "have",
+    "para",
+    "como",
+    "donde",
+    "sobre",
+    "desde",
+    "entre",
+    "the",
+    "and",
+    "for",
+    "are",
+    "was",
+    "were",
+    "del",
+    "los",
+    "las",
+    "una",
+    "uno",
+    "unos",
+    "unas",
+    "con",
+    "por",
+    "que",
+    "cual",
+    "segun",
+    "tiene",
+    "figura",
+    "aparece",
+    "articulo",
+    "pdf",
+    "csv",
+    "data",
+    "processed",
+    "raw",
+    "literature",
+}
+
+_SPANISH_HINTS = {
+    "qué",
+    "cuál",
+    "cómo",
+    "dónde",
+    "artículo",
+    "correo",
+    "catálogo",
+    "estudio",
+    "ensayo",
+    "tasa",
+    "según",
+    "tiene",
+    "figura",
+    "aparece",
+    "registra",
+}
+
+_MODEL: tuple[object, object] | None = None
+
+
+@dataclass
+class Chunk:
+    chunk_id: str
+    source_path: str
+    modality: str
+    locator: str
+    chunk_text: str
+
+
+@dataclass
+class Hit:
+    chunk_id: str
+    source_path: str
+    modality: str
+    locator: str
+    chunk_text: str
+    similarity: float
+
+
+@dataclass
+class Answer:
+    text: str
+    hits: list[Hit]
+    sufficient: bool
+    language: str
+
+
+def rel_path(path: Path) -> str:
+    return path.resolve().relative_to(ROOT).as_posix()
+
+
+def make_chunk(source: str, modality: str, locator: str, body: str) -> Chunk:
+    chunk_id = hashlib.sha1(f"{source}|{locator}".encode()).hexdigest()[:20]
+    text = f"[{modality}] {source} | {locator}\n{body.strip()}"
+    return Chunk(chunk_id, source, modality, locator, text)
+
+
+def split_text(text: str, size: int, overlap: int) -> list[str]:
+    from src.rag.chunks import split_text as _split_text
+
+    return _split_text(text, size, overlap)
+
+
+def windows_around(text: str, pattern: re.Pattern[str], radius: int = 280) -> list[str]:
+    found: list[str] = []
+    for match in pattern.finditer(text):
+        start = max(0, match.start() - radius)
+        end = min(len(text), match.end() + radius)
+        snippet = text[start:end].strip()
+        if snippet and snippet not in found:
+            found.append(snippet)
+    return found
+
+
+def chunk_table(df: pd.DataFrame, source: str, modality: str) -> list[Chunk]:
+    from src.rag.chunks import format_row, group_study_rows
+
+    columns = [str(col) for col in df.columns]
+    header = "columns: " + ", ".join(columns)
+    dtypes = ", ".join(f"{col}:{df[col].dtype}" for col in df.columns)
+    profile = (
+        "profile computed with pandas at index time\n"
+        f"path={source}\n"
+        f"rows={len(df)}\n"
+        f"{header}\n"
+        f"dtypes={dtypes}"
+    )
+    chunks = [make_chunk(source, modality, "schema", profile)]
+    if modality == "dataset" and "study_label" in df.columns:
+        for locator, body in group_study_rows(df, source, modality):
+            chunks.append(make_chunk(source, modality, locator, body))
+        return chunks
+    group: list[str] = []
+    group_len = 0
+    group_start = 1
+    for pos, (_, row) in enumerate(df.iterrows(), start=1):
+        line = format_row(columns, row, pos)
+        if group and group_len + len(line) > TABLE_CHARS:
+            locator = f"rows:{group_start}-{pos - 1}"
+            body = header + "\n" + "\n".join(group)
+            chunks.append(make_chunk(source, modality, locator, body))
+            group = []
+            group_len = 0
+            group_start = pos
+        group.append(line)
+        group_len += len(line) + 1
+    if group:
+        locator = f"rows:{group_start}-{len(df)}"
+        body = header + "\n" + "\n".join(group)
+        chunks.append(make_chunk(source, modality, locator, body))
+    return chunks
+
+
+def chunk_pdf(path: Path, source: str) -> tuple[list[Chunk], list[dict[str, object]]]:
+    import pymupdf
+    from src.rag.chunks import split_page
+
+    empty_pages: list[dict[str, object]] = []
+    chunks: list[Chunk] = []
+    doc = pymupdf.open(path)
+    try:
+        for page_index, page in enumerate(doc):
+            text = (page.get_text() or "").replace("\x00", " ")
+            page_number = page_index + 1
+            if len(text.strip()) < MIN_PAGE_CHARS:
+                empty_pages.append(
+                    {
+                        "path": source,
+                        "page": page_number,
+                        "reason": "empty or no extractable text",
+                    }
+                )
+                continue
+            for locator, piece in split_page(text, page_number):
+                chunks.append(make_chunk(source, "pdf", locator, piece))
+            for contact_index, window in enumerate(windows_around(text, EMAIL_RE)):
+                locator = f"page:{page_number}:contact:{contact_index}"
+                chunks.append(make_chunk(source, "pdf", locator, window))
+    finally:
+        doc.close()
+    return chunks, empty_pages
+
+
+def chunk_json_records(text: str, source: str) -> list[Chunk] | None:
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(data, list) or not data or not all(isinstance(item, dict) for item in data):
+        return None
+    chunks: list[Chunk] = []
+    for index, item in enumerate(data):
+        body = json.dumps(item, ensure_ascii=False)
+        chunks.append(make_chunk(source, "text", f"item:{index}", body))
+    return chunks
+
+
+def chunk_text_file(path: Path, source: str) -> list[Chunk]:
+    text = path.read_text(encoding="utf-8")
+    if path.suffix.lower() == ".json":
+        records = chunk_json_records(text, source)
+        if records is not None:
+            return records
+    lines = text.splitlines()
+    chunks: list[Chunk] = []
+    group: list[str] = []
+    group_len = 0
+    group_start = 1
+    for line_number, line in enumerate(lines, start=1):
+        if group and group_len + len(line) > TEXT_CHARS:
+            locator = f"lines:{group_start}-{line_number - 1}"
+            chunks.append(make_chunk(source, "text", locator, "\n".join(group)))
+            group = []
+            group_len = 0
+            group_start = line_number
+        group.append(line)
+        group_len += len(line) + 1
+    if group:
+        locator = f"lines:{group_start}-{len(lines)}"
+        chunks.append(make_chunk(source, "text", locator, "\n".join(group)))
+    return [chunk for chunk in chunks if chunk.chunk_text.strip()]
+
+
+def read_table(path: Path) -> pd.DataFrame:
+    import pandas as pd
+
+    suffix = path.suffix.lower()
+    if suffix == ".csv":
+        return pd.read_csv(path)
+    if suffix == ".tsv":
+        return pd.read_csv(path, sep="\t")
+    if suffix == ".parquet":
+        return pd.read_parquet(path)
+    if suffix == ".xlsx":
+        return pd.read_excel(path)
+    raise ValueError(f"unsupported table suffix {suffix}")
+
+
+def table_modality(frame: pd.DataFrame) -> str:
+    if len(frame) >= DATASET_ROW_CUTOFF:
+        return "dataset"
+    return "table"
+
+
+def iter_catalog_files(data_dir: Path) -> list[Path]:
+    files = [path for path in data_dir.rglob("*") if path.is_file()]
+    files.sort(key=lambda path: rel_path(path))
+    return files
+
+
+def collect_chunks(
+    data_dir: Path,
+    catalog_path: Path | None = None,
+) -> tuple[list[Chunk], list[dict[str, object]], list[dict[str, object]], list[dict[str, object]]]:
+    if catalog_path is None:
+        catalog_path = ROOT / "data/processed/literature_catalog.csv"
+    else:
+        catalog_path = Path(catalog_path)
+    from src.rag.chunks import skipped_as_out_of_scope
+
+    chunks: list[Chunk] = []
+    indexed: list[dict[str, object]] = []
+    skipped: list[dict[str, object]] = []
+    empty_pages: list[dict[str, object]] = []
+    for path in iter_catalog_files(data_dir):
+        source = rel_path(path)
+        if path.name == ".DS_Store" or path.name.startswith("."):
+            skipped.append({"path": source, "reason": "system file, not catalog content"})
+            continue
+        suffix = path.suffix.lower()
+        try:
+            if suffix == ".pdf":
+                if skipped_as_out_of_scope(path.name, catalog_path):
+                    skipped.append({"path": source, "reason": "out of scope"})
+                    continue
+                file_chunks, empty = chunk_pdf(path, source)
+                empty_pages.extend(empty)
+                if not file_chunks:
+                    skipped.append(
+                        {
+                            "path": source,
+                            "reason": "no extractable text (scanned or empty)",
+                        }
+                    )
+                    continue
+                modality = "pdf"
+            elif suffix in TABLE_SUFFIXES:
+                frame = read_table(path)
+                modality = table_modality(frame)
+                file_chunks = chunk_table(frame, source, modality)
+            elif suffix in TEXT_SUFFIXES:
+                file_chunks = chunk_text_file(path, source)
+                modality = "text"
+                if not file_chunks:
+                    skipped.append({"path": source, "reason": "empty text file"})
+                    continue
+            else:
+                skipped.append({"path": source, "reason": f"unsupported suffix {suffix or '(none)'}"})
+                continue
+        except Exception as exc:
+            skipped.append({"path": source, "reason": f"{type(exc).__name__}: {exc}"})
+            continue
+        chunks.extend(file_chunks)
+        indexed.append(
+            {
+                "path": source,
+                "modality": modality,
+                "chunks": len(file_chunks),
+                "bytes": path.stat().st_size,
+            }
+        )
+        print(f"indexed {source} modality={modality} chunks={len(file_chunks)}")
+    return chunks, indexed, skipped, empty_pages
+
+
+def embedding_model() -> str:
+    chosen = os.environ.get("RAG_EMBED_MODEL", "").strip()
+    if not chosen:
+        raise RuntimeError(
+            "Set RAG_EMBED_MODEL to a text embedding id, "
+            f"for example {_EMBED_EXAMPLE}."
+        )
+    return chosen
+
+
+def resolve_model_dir() -> str:
+    model = embedding_model()
+    slug = "models--" + model.replace("/", "--")
+    cache = Path.home() / ".cache/huggingface/hub" / slug / "snapshots"
+    if cache.is_dir():
+        snapshots = sorted(path for path in cache.iterdir() if path.is_dir())
+        if snapshots:
+            return str(snapshots[-1])
+    return model
+
+
+def get_model() -> tuple[object, object]:
+    global _MODEL
+    if _MODEL is None:
+        import torch
+        from transformers import AutoConfig, AutoModel, AutoTokenizer
+
+        os.environ["TOKENIZERS_PARALLELISM"] = "false"
+        path = resolve_model_dir()
+        local = Path(path).is_dir()
+        if local:
+            os.environ["HF_HUB_OFFLINE"] = "1"
+            os.environ["TRANSFORMERS_OFFLINE"] = "1"
+        # Text tower only, float32, CPU. float16 returns NaNs. The
+        # sentence-transformers loader also pulls the video processor.
+        config = AutoConfig.from_pretrained(
+            path,
+            vision_config=None,
+            audio_config=None,
+            local_files_only=local,
+        )
+        model = AutoModel.from_pretrained(
+            path,
+            config=config,
+            torch_dtype=torch.float32,
+            local_files_only=local,
+        )
+        model.eval()
+        tokenizer = AutoTokenizer.from_pretrained(path, local_files_only=local)
+        _MODEL = (model, tokenizer)
+    return _MODEL
+
+
+_EMBED_MAX_TOKENS = 8192
+# A study-sized cell dump is hundreds of thousands of characters. The model
+# keeps 8192 tokens, so a prefix that already fills that window is the same vector.
+_EMBED_CLIP_CHARS = 32768
+_QUERY_CACHE_LIMIT = 128
+_QUERY_MEMORY: dict[tuple[str, str], list[float]] = {}
+
+
+def group_embed_indexes(
+    lengths: list[int],
+    *,
+    short_limit: int = 32,
+    long_limit: int = 4,
+    solo_over: int = 12000,
+) -> list[list[int]]:
+    """Group rows so a long study dump does not pad short rows out to 8192 tokens."""
+    longs = [index for index, length in enumerate(lengths) if length > solo_over]
+    shorts = [index for index, length in enumerate(lengths) if length <= solo_over]
+    shorts.sort(key=lambda index: (lengths[index], index))
+    groups = [longs[start : start + long_limit] for start in range(0, len(longs), long_limit)]
+    current: list[int] = []
+    for index in shorts:
+        if not current:
+            current.append(index)
+            continue
+        base = lengths[current[0]]
+        if len(current) >= short_limit or lengths[index] > max(base, 1) * 4:
+            groups.append(current)
+            current = [index]
+        else:
+            current.append(index)
+    if current:
+        groups.append(current)
+    return groups
+
+
+def _token_count(tokenizer: object, text: str) -> int:
+    ids = tokenizer(text, add_special_tokens=True, truncation=False)["input_ids"]
+    if ids and isinstance(ids[0], list):
+        return len(ids[0])
+    return len(ids)
+
+
+def _clip_embed_input(tokenizer: object, raw: str) -> str:
+    if len(raw) <= _EMBED_CLIP_CHARS:
+        return raw
+    cap = _EMBED_CLIP_CHARS
+    while cap < len(raw):
+        if _token_count(tokenizer, raw[:cap]) >= _EMBED_MAX_TOKENS:
+            return raw[:cap]
+        cap *= 2
+    return raw
+
+
+def _embed_prepared(model: object, tokenizer: object, raws: list[str], torch: object) -> list[list[float]]:
+    encoded = tokenizer(
+        raws,
+        return_tensors="pt",
+        padding=True,
+        truncation=True,
+        max_length=_EMBED_MAX_TOKENS,
+    )
+    with torch.no_grad():
+        hidden = model(**encoded).last_hidden_state
+    mask = encoded["attention_mask"].unsqueeze(-1).to(hidden.dtype)
+    pooled = (hidden * mask).sum(dim=1) / mask.sum(dim=1).clamp(min=1)
+    pooled = torch.nn.functional.normalize(pooled, p=2, dim=1)
+    if pooled.shape[1] != EMBED_DIM:
+        raise RuntimeError(f"expected {EMBED_DIM} dimensions, got {pooled.shape[1]}")
+    return pooled.cpu().tolist()
+
+
+def embed_texts(texts: list[str], *, prompt_name: str) -> list[list[float]]:
+    import torch
+
+    if not texts:
+        return []
+    model, tokenizer = get_model()
+    prefix = {
+        QUERY_PROMPT: "task: question answering | query: ",
+        DOCUMENT_PROMPT: "title: none | text: ",
+    }[prompt_name]
+    groups = group_embed_indexes([len(text) for text in texts])
+    rows: list[list[float] | None] = [None] * len(texts)
+    done = 0
+    for group in groups:
+        raws = [_clip_embed_input(tokenizer, prefix + texts[index]) for index in group]
+        vectors = _embed_prepared(model, tokenizer, raws, torch)
+        for index, vector in zip(group, vectors):
+            rows[index] = vector
+        done += len(group)
+        if len(texts) > 16 and (done == len(texts) or done // 160 != (done - len(group)) // 160):
+            print(f"embedded {done}/{len(texts)}", flush=True)
+    return rows  # type: ignore[return-value]
+
+
+def _query_cache_path() -> Path:
+    return INDEX_DIR / "query_cache.json"
+
+
+def _pack_vector(vector: list[float]) -> str:
+    import base64
+    import struct
+
+    return base64.b64encode(struct.pack(f"<{len(vector)}f", *vector)).decode("ascii")
+
+
+def _unpack_vector(payload: str) -> list[float] | None:
+    import base64
+    import struct
+
+    try:
+        raw = base64.b64decode(payload)
+        count = len(raw) // 4
+        if count * 4 != len(raw) or count != EMBED_DIM:
+            return None
+        return list(struct.unpack(f"<{count}f", raw))
+    except (ValueError, struct.error):
+        return None
+
+
+def _read_query_cache(path: Path) -> dict[str, list[float]]:
+    if not path.is_file():
+        return {}
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    if payload.get("model") != f"{embedding_model()}:{EMBED_DIM}":
+        return {}
+    items = payload.get("items")
+    if not isinstance(items, dict):
+        return {}
+    found: dict[str, list[float]] = {}
+    for key, packed in items.items():
+        if not isinstance(key, str) or not isinstance(packed, str):
+            continue
+        vector = _unpack_vector(packed)
+        if vector is not None:
+            found[key] = vector
+    return found
+
+
+def _write_query_cache(path: Path, items: dict[str, list[float]]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "model": f"{embedding_model()}:{EMBED_DIM}",
+        "items": {key: _pack_vector(value) for key, value in items.items()},
+    }
+    temporary = path.with_suffix(".json.tmp")
+    temporary.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    temporary.replace(path)
+
+
+def cached_query_vector(question: str, path: Path | None = None) -> list[float]:
+    """Return the query vector. A repeat question skips the embedder."""
+    path = path or _query_cache_path()
+    memory_key = (str(path), question)
+    cached = _QUERY_MEMORY.get(memory_key)
+    if cached is not None:
+        return cached
+    items = _read_query_cache(path)
+    found = items.get(question)
+    if found is not None:
+        _QUERY_MEMORY[memory_key] = found
+        return found
+    vector = embed_texts([question], prompt_name=QUERY_PROMPT)[0]
+    items.pop(question, None)
+    items[question] = vector
+    while len(items) > _QUERY_CACHE_LIMIT:
+        dropped, _ = items.popitem(last=False)
+        _QUERY_MEMORY.pop((str(path), dropped), None)
+    _write_query_cache(path, items)
+    _QUERY_MEMORY[memory_key] = vector
+    return vector
+
+
+def connect(read_only: bool = False) -> duckdb.DuckDBPyConnection:
+    INDEX_DIR.mkdir(parents=True, exist_ok=True)
+    return duckdb.connect(str(DB_PATH), read_only=read_only)
+
+
+def file_chunks(source_path: str) -> list[Hit]:
+    """Full stored text for one source. Similarity is 0. No embedding lookup."""
+    con = connect(read_only=True)
+    try:
+        rows = con.execute(
+            """
+            SELECT chunk_id, source_path, modality, locator, chunk_text
+            FROM chunks
+            WHERE source_path = ?
+            """,
+            [source_path],
+        ).fetchall()
+    finally:
+        con.close()
+    return [
+        Hit(
+            chunk_id=str(row[0]),
+            source_path=str(row[1]),
+            modality=str(row[2]),
+            locator=str(row[3]),
+            chunk_text=str(row[4]),
+            similarity=0.0,
+        )
+        for row in rows
+    ]
+
+
+def stored_chunk_count() -> int:
+    if not DB_PATH.exists():
+        return 0
+    con = connect(read_only=True)
+    try:
+        tables = {row[0] for row in con.execute("SHOW TABLES").fetchall()}
+        if "chunks" not in tables:
+            return 0
+        return int(con.execute("SELECT count(*) FROM chunks").fetchone()[0])
+    finally:
+        con.close()
+
+
+def require_current_index(manifest: dict) -> None:
+    name = manifest.get("model_name")
+    dim = manifest.get("embedding_dim")
+    expected = embedding_model()
+    if name == expected and dim == EMBED_DIM:
+        return
+    raise RuntimeError(
+        f"Index was built with {name} ({dim} dimensions). "
+        f"This build expects {expected} ({EMBED_DIM} dimensions). "
+        "Run: python -m src.rag index"
+    )
+
+
+def index_catalog(rebuild: bool = True, data_dir: Path | None = None) -> dict[str, object]:
+    if not rebuild and MANIFEST_PATH.exists() and DB_PATH.exists():
+        manifest = json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
+        stored = stored_chunk_count()
+        if int(manifest.get("chunk_count", 0)) == stored and stored > 0:
+            require_current_index(manifest)
+            return manifest
+    data_dir = data_dir or DATA_DIR
+    chunks, indexed, skipped, empty_pages = collect_chunks(data_dir)
+    if not chunks:
+        raise RuntimeError(f"no chunks produced from {data_dir}")
+    print(f"embedding {len(chunks)} chunks with {embedding_model()}")
+    vectors = embed_texts(
+        [chunk.chunk_text for chunk in chunks],
+        prompt_name=DOCUMENT_PROMPT,
+    )
+    con = connect()
+    try:
+        con.execute("DROP TABLE IF EXISTS chunks")
+        con.execute(
+            f"""
+            CREATE TABLE chunks (
+                chunk_id VARCHAR PRIMARY KEY,
+                source_path VARCHAR NOT NULL,
+                modality VARCHAR NOT NULL,
+                locator VARCHAR NOT NULL,
+                chunk_text VARCHAR NOT NULL,
+                embedding FLOAT[{EMBED_DIM}] NOT NULL
+            )
+            """
+        )
+        rows = [
+            (
+                chunk.chunk_id,
+                chunk.source_path,
+                chunk.modality,
+                chunk.locator,
+                chunk.chunk_text,
+                vector,
+            )
+            for chunk, vector in zip(chunks, vectors)
+        ]
+        con.executemany("INSERT INTO chunks VALUES (?, ?, ?, ?, ?, ?)", rows)
+        probe = con.execute(
+            "SELECT min(array_cosine_similarity(embedding, embedding)) FROM chunks"
+        ).fetchone()
+        if probe is None or float(probe[0]) < 0.99:
+            raise RuntimeError(f"cosine self-similarity failed: {probe}")
+    finally:
+        con.close()
+    counts: dict[str, int] = {}
+    for item in indexed:
+        modality = str(item["modality"])
+        counts[modality] = counts.get(modality, 0) + 1
+    manifest: dict[str, object] = {
+        "model_name": embedding_model(),
+        "embedding_dim": EMBED_DIM,
+        "similarity": "array_cosine_similarity",
+        "vector_db": "duckdb",
+        "vector_db_path": DB_PATH.relative_to(ROOT).as_posix(),
+        "chunk_count": len(chunks),
+        "counts_by_modality": counts,
+        "files_indexed": indexed,
+        "files_skipped": skipped,
+        "empty_pdf_pages": empty_pages,
+        "data_dir": rel_path(data_dir) if data_dir.resolve().is_relative_to(ROOT) else str(data_dir),
+    }
+    MANIFEST_PATH.write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    print(f"wrote {manifest['vector_db_path']} chunks={len(chunks)}")
+    return manifest
+
+
+def content_tokens(question: str) -> list[str]:
+    tokens: list[str] = []
+    seen: set[str] = set()
+    for token in TOKEN_RE.findall(question):
+        key = token.lower()
+        if key in _STOP or key in seen:
+            continue
+        seen.add(key)
+        tokens.append(token)
+    return tokens
+
+
+def is_rare(token: str) -> bool:
+    if any(char in token for char in "@/_"):
+        return True
+    has_digit = any(char.isdigit() for char in token)
+    has_alpha = any(char.isalpha() for char in token)
+    if has_digit and has_alpha:
+        return True
+    if has_digit and not has_alpha and len(token) >= 6:
+        return True
+    return False
+
+
+def query_needles(question: str) -> tuple[list[str], bool]:
+    """Return AND-needles plus whether to also look for an email.
+
+    A filename in the question sits in every chunk header of that file, so OR
+    with the filename drowns a row id. Digit ids are required together with at
+    most one filename token.
+    """
+    rare = [token for token in content_tokens(question) if is_rare(token)]
+    digit_ids = [token for token in rare if any(char.isdigit() for char in token)]
+    digit_ids.sort(key=len, reverse=True)
+    file_tokens = [token for token in rare if token not in digit_ids and "." in token]
+    required: list[str] = []
+    if digit_ids:
+        required.append(digit_ids[0])
+    if file_tokens:
+        required.append(file_tokens[0])
+    elif not required:
+        underscored = [token for token in rare if "_" in token]
+        if underscored:
+            required.append(max(underscored, key=len))
+    lowered = question.lower()
+    wants_email = any(
+        word in lowered for word in ("correo", "email", "correspondence", "correspondencia")
+    )
+    return required, wants_email
+
+
+def is_spanish(question: str) -> bool:
+    if any(char in question for char in "¿¡ñáéíóú"):
+        return True
+    words = set(re.findall(r"[a-záéíóúñ]+", question.lower()))
+    return bool(words & _SPANISH_HINTS)
+
+
+def hits_from_rows(rows: list[tuple[object, ...]]) -> list[Hit]:
+    hits: list[Hit] = []
+    for row in rows:
+        hits.append(
+            Hit(
+                chunk_id=str(row[0]),
+                source_path=str(row[1]),
+                modality=str(row[2]),
+                locator=str(row[3]),
+                chunk_text=str(row[4]),
+                similarity=float(row[5]),
+            )
+        )
+    return hits
+
+
+def semantic_hits(con: duckdb.DuckDBPyConnection, vector: list[float], limit: int) -> list[Hit]:
+    rows = con.execute(
+        f"""
+        SELECT chunk_id, source_path, modality, locator, chunk_text,
+               array_cosine_similarity(embedding, ?::FLOAT[{EMBED_DIM}]) AS similarity
+        FROM chunks
+        ORDER BY similarity DESC
+        LIMIT ?
+        """,
+        [vector, limit],
+    ).fetchall()
+    return hits_from_rows(rows)
+
+
+def lexical_hits(
+    con: duckdb.DuckDBPyConnection,
+    vector: list[float],
+    required: list[str],
+    wants_email: bool,
+    limit: int,
+) -> list[Hit]:
+    if required:
+        where = " AND ".join(["contains(chunk_text, ?)"] * len(required))
+        params: list[object] = [vector, *required, limit]
+    elif wants_email:
+        where = "contains(chunk_text, '@')"
+        params = [vector, limit]
+    else:
+        return []
+    rows = con.execute(
+        f"""
+        SELECT chunk_id, source_path, modality, locator, chunk_text,
+               array_cosine_similarity(embedding, ?::FLOAT[{EMBED_DIM}]) AS similarity
+        FROM chunks
+        WHERE {where}
+        ORDER BY similarity DESC
+        LIMIT ?
+        """,
+        params,
+    ).fetchall()
+    return hits_from_rows(rows)
+
+
+def name_phrases(question: str) -> list[str]:
+    found: list[str] = []
+    for phrase in NAME_RE.findall(question):
+        words = phrase.split()
+        if any(word.lower() in _STOP or word.isupper() for word in words):
+            continue
+        found.append(phrase)
+    return found[:2]
+
+
+def _contains_all(hit: Hit, needles: list[str]) -> bool:
+    lowered = hit.chunk_text.lower()
+    return all(needle.lower() in lowered for needle in needles)
+
+
+def retrieve(question: str, k: int = 8) -> list[Hit]:
+    if not DB_PATH.exists() or not MANIFEST_PATH.exists():
+        raise FileNotFoundError("No index yet. Run: python -m src.rag index")
+    require_current_index(json.loads(MANIFEST_PATH.read_text(encoding="utf-8")))
+    k = max(1, k)
+    vector = cached_query_vector(question)
+    required, wants_email = query_needles(question)
+    phrases = [] if required else name_phrases(question)
+    con = connect(read_only=True)
+    try:
+        # ponytail: lexical pass is contains() over the chunk table, not FTS.
+        # Upgrade path: a DuckDB FTS index if exact-id questions get slow.
+        semantic = semantic_hits(con, vector, max(k, 24))
+        lexical = lexical_hits(con, vector, required, wants_email, 12)
+        phrase_hits = (
+            lexical_hits(con, vector, [phrases[0]], False, 8) if phrases else []
+        )
+    finally:
+        con.close()
+    merged: dict[str, Hit] = {}
+    for hit in semantic + lexical + phrase_hits:
+        current = merged.get(hit.chunk_id)
+        if current is None or hit.similarity > current.similarity:
+            merged[hit.chunk_id] = hit
+    ranked = sorted(merged.values(), key=lambda hit: hit.similarity, reverse=True)
+    pinned: list[Hit] = []
+    if required:
+        pinned.extend(hit for hit in ranked if _contains_all(hit, required))
+    elif wants_email:
+        pinned.extend(hit for hit in ranked if "@" in hit.chunk_text)
+        pinned = pinned[:6]
+    if phrases:
+        pinned.extend(hit for hit in ranked if phrases[0] in hit.chunk_text)
+    chosen: dict[str, Hit] = {}
+    for hit in pinned + ranked[:k]:
+        chosen.setdefault(hit.chunk_id, hit)
+    return sorted(chosen.values(), key=lambda hit: hit.similarity, reverse=True)
+
+
+def supporting_hits(question: str, hits: list[Hit]) -> list[Hit]:
+    tokens = content_tokens(question)
+    rare = [token for token in tokens if is_rare(token)]
+    digit_ids = [token for token in rare if any(char.isdigit() for char in token)]
+    if digit_ids:
+        primary = max(digit_ids, key=len)
+        return [hit for hit in hits if primary.lower() in hit.chunk_text.lower()]
+    phrases = name_phrases(question)
+    if phrases:
+        phrase = phrases[0].lower()
+        named = [hit for hit in hits if phrase in hit.chunk_text.lower()]
+        if "doi" in question.lower():
+            with_doi = [hit for hit in named if DOI_RE.search(hit.chunk_text)]
+            if with_doi:
+                return with_doi
+        if named:
+            return named
+    if rare:
+        return [hit for hit in hits if any(token.lower() in hit.chunk_text.lower() for token in rare)]
+    overlapped = []
+    for hit in hits:
+        lowered = hit.chunk_text.lower()
+        if hit.similarity >= 0.25 and any(token.lower() in lowered for token in tokens):
+            overlapped.append(hit)
+    if overlapped:
+        return overlapped
+    if hits and hits[0].similarity >= 0.72:
+        return hits[:1]
+    return []
+
+
+def short_quote(text: str, question: str, width: int = 360) -> str:
+    flat = " ".join(text.split())
+    lowered = flat.lower()
+    anchors: list[str] = []
+    question_lower = question.lower()
+    rare = [token for token in content_tokens(question) if is_rare(token)]
+    anchors.extend(token for token in rare if any(char.isdigit() for char in token))
+    if "doi" in question_lower:
+        anchors.extend(DOI_RE.findall(flat)[:1])
+    if any(word in question_lower for word in ("correo", "email", "correspondence", "correspondencia")):
+        anchors.extend(EMAIL_RE.findall(flat))
+    anchors.extend(token for token in rare if token not in anchors)
+    anchors.extend(content_tokens(question))
+    pos = 0
+    for anchor in anchors:
+        idx = lowered.find(anchor.lower())
+        if idx >= 0:
+            pos = idx
+            break
+    start = max(0, pos - 80)
+    end = min(len(flat), start + width)
+    return flat[start:end].strip()
+
+
+INSUFFICIENT = {
+    "es": (
+        "No hay evidencia suficiente en el catálogo. "
+        "Los fragmentos más cercanos no contienen ese hecho. "
+        "No invento una cifra ni un estudio."
+    ),
+    "en": (
+        "The catalog does not contain enough evidence for that question. "
+        "The closest chunks do not state the asked fact. "
+        "No figure and no study was added."
+    ),
+}
+
+CLOSING = {
+    "es": (
+        "Eso es lo que dicen los fragmentos recuperados. "
+        "No hay otra cifra en esta respuesta."
+    ),
+    "en": "That is the retrieved text. This answer adds no other figure.",
+}
+
+
+def format_answer(question: str, hits: list[Hit], grounded: list[Hit]) -> str:
+    spanish = is_spanish(question)
+    lines: list[str] = []
+    if spanish:
+        lines.append("Respuesta")
+        if not grounded:
+            lines.append(INSUFFICIENT["es"])
+        else:
+            for hit in grounded[:2]:
+                quote = short_quote(hit.chunk_text, question)
+                lines.append(
+                    f'"{quote}" Fuente: {hit.source_path}, {hit.locator}, '
+                    f"similitud {hit.similarity:.4f}."
+                )
+            lines.append(CLOSING["es"])
+        lines.append("")
+        lines.append("Trazas")
+    else:
+        lines.append("Answer")
+        if not grounded:
+            lines.append(INSUFFICIENT["en"])
+        else:
+            for hit in grounded[:2]:
+                quote = short_quote(hit.chunk_text, question)
+                lines.append(
+                    f'"{quote}" Source: {hit.source_path}, {hit.locator}, '
+                    f"similarity {hit.similarity:.4f}."
+                )
+            lines.append(CLOSING["en"])
+        lines.append("")
+        lines.append("Traces")
+    for index, hit in enumerate(hits, start=1):
+        lines.append(f"[{index}] similarity={hit.similarity:.4f}")
+        lines.append(f"    source: {hit.source_path}")
+        lines.append(f"    locator: {hit.locator}")
+        lines.append(f"    quote: {short_quote(hit.chunk_text, question)}")
+    return "\n".join(lines)
+
+
+def answer_question(question: str, k: int = 8) -> Answer:
+    hits = retrieve(question, k=k)
+    grounded = supporting_hits(question, hits)
+    text = format_answer(question, hits, grounded)
+    language = "es" if is_spanish(question) else "en"
+    return Answer(text=text, hits=hits, sufficient=bool(grounded), language=language)

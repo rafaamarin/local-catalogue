@@ -1,0 +1,14 @@
+# Fictional rows for the findings filter. Replace this file, or point a test at
+# another CSV with this header, to try your own table. See tests/README.md.
+# A row is rejected when exact_quote does not contain reported_value.
+# Do not commit data/, notes/, notebooks/, or docs/.
+record_id,study_label,outcome,group,timepoint,statistic,reported_value,unit_text,definition_used,page_or_table,exact_quote,notes
+north_2001_f01,north,open,oak,6-month,percent,17%,%,same mark,p. 1,"Oak held 17% and a second mark held 18% on one line.",kept
+north_2001_f02,north,open,oak,6-month,percent,18%,%,same mark,p. 1,"Oak held 17% and a second mark held 18% on one line.",kept
+north_2001_f03,north,open,pine,6-month,percent,18%,%,same mark,p. 2,"Pine held 18% on its own line.",kept
+north_2001_f04,north,open,,6-month,percent,17%,%,same mark,p. 3,"An unnamed row held 17% on its own line.",skipped
+north_2001_f05,north,open,elm,18-month,percent,17%,%,same mark,p. 4,"Elm held 17% at a later mark.",kept
+north_2001_f06,north,open,cedar,6-month-extra,percent,17%,%,same mark,p. 8,"Cedar held 17% on a longer label.",kept
+west_2001_f01,west,open,oak,12-month,median_months,4.0 months,months,counted,p. 5,"Oak lasted 4.0 months and elm lasted 9.0 months in the west note.",kept
+west_2001_f02,west,open,elm,12-month,median_months,9.0 months,months,counted,p. 6,"Oak lasted 4.0 months and elm lasted 9.0 months in the west note.",kept
+west_2001_f03,west,other,oak,12-month,median_months,4.0 months,months,counted,p. 7,"Oak lasted 4.0 months but this row is other.",kept

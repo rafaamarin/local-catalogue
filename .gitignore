@@ -1,0 +1,21 @@
+# Built by: python -m src.rag index
+rag_index/
+
+.venv/
+__pycache__/
+*.py[cod]
+.DS_Store
+
+# Local study data and databases
+data/
+db/*.sqlite
+db/*.sqlite-shm
+db/*.sqlite-wal
+
+# Plans, notebooks, and scratch notes (not app code)
+docs/
+notes/
+notebooks/
+tasks/
+NOTES.md
+README_RAG.md

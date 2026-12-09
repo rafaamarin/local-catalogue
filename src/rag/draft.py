@@ -1,0 +1,407 @@
+"""One paragraph drafted from supporting fragments.
+
+Packing and the number guard are pure.
+This module does not open a socket.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+
+BODY_CAP = 1400
+PACK_LIMIT = 4
+
+SYSTEM = """You read fragments from a local research catalog. Write one short paragraph that answers the question using only those fragments.
+
+Use a number, percent, range, year, DOI, or study name only when that same text is in a fragment, and tag it with that fragment's [n].
+When fragments disagree, or the text says not to pool two values, leave those values separate. Do not average them and do not treat them as one result.
+When the fragments do not state the asked fact, answer with one sentence that says the catalog does not contain it, and include no figure.
+The paragraph is a reading of the fragments. It is not advice and not a statement about a patient.
+If the question asks for a hypothesis, say it is a hypothesis and not a catalog finding. Do not diagnose and do not recommend treatment.
+Answer in the language of the question. No preamble and no title."""
+
+READING = """You read pages from a local research catalog. The catalog holds papers and tables on disease, health, and wellness. Write one short paragraph that answers the question using only those pages.
+
+Use a number, percent, range, year, DOI, or study name only when that same text is in the pages, and tag it with that file's [n].
+When pages disagree, or the text says not to pool two values, leave those values separate. Do not average them and do not treat them as one result.
+When the pages do not state the asked fact, answer with one sentence that says the catalog does not contain it, and include no figure.
+The paragraph is a reading of the pages. It is not advice and not a statement about a patient.
+If the question asks for a hypothesis, say it is a hypothesis and not a catalog finding. Do not diagnose and do not recommend treatment.
+After the paragraph, add one question only when the wording has two readings in these pages, or when two of these files would change the answer. The question names that doubt or the other file. Any number in the question appears in the pages. Otherwise stop after the paragraph.
+Answer in the language of the question. No preamble and no title."""
+
+# [n] cites a packed fragment. Strip those tags before the number scan so the
+# citation itself is not treated as a claimed figure.
+_TAG_RE = re.compile(r"\[\d+\]")
+_PERCENT_RE = re.compile(r"\d+(?:[.,]\d+)?%")
+_RANGE_RE = re.compile(r"\d+(?:[.,]\d+)?[ \t]*[-–][ \t]*\d+(?:[.,]\d+)?")
+_NUMBER_RE = re.compile(r"\d+(?:[.,]\d+)?")
+_SENTENCE_SPLIT = re.compile(r"(?<=[.!?])\s+")
+
+
+READING_CAP = 6000
+TURN_WINDOW = 4
+THREAD_CAP = 4000
+THREAD_EMPTY = "This session has no turns yet."
+
+
+@dataclass(frozen=True)
+class Reading:
+    source_path: str
+    span: str
+    text: str
+
+
+@dataclass(frozen=True)
+class Earlier:
+    question: str
+    answer: str
+    cited: tuple[str, ...]
+
+
+_LOC_PAGE_RE = re.compile(r"^(?:p\. (\d+)|page:(\d+))")
+_LOC_RANGE_RE = re.compile(r"^(rows|lines):(\d+)-(\d+)")
+
+
+def readings_for(anchors: list[Hit], chunks_by_source: dict[str, list[Hit]]) -> list[Reading]:
+    """One neighborhood per anchor, in anchor order."""
+    return [
+        _one_reading(anchor, list(chunks_by_source.get(anchor.source_path) or []))
+        for anchor in anchors
+    ]
+
+
+def _page_of(locator: str) -> int | None:
+    match = _LOC_PAGE_RE.match(locator)
+    if match is None:
+        return None
+    raw = match.group(1) or match.group(2)
+    return int(raw)
+
+
+def _range_of(locator: str) -> tuple[str, int, int] | None:
+    match = _LOC_RANGE_RE.match(locator)
+    if match is None:
+        return None
+    return match.group(1), int(match.group(2)), int(match.group(3))
+
+
+def _one_reading(anchor: Hit, siblings: list[Hit]) -> Reading:
+    pool = list(siblings)
+    if not any(chunk.chunk_id == anchor.chunk_id for chunk in pool):
+        pool.insert(0, anchor)
+    ordered = _ordered(anchor, pool)
+    parts: list[str] = []
+    used: list[Hit] = []
+    remaining = READING_CAP
+    for chunk in ordered:
+        if remaining <= 0:
+            break
+        body = chunk.chunk_text
+        if len(body) > remaining:
+            body = body[:remaining]
+        if body:
+            parts.append(body)
+            used.append(chunk)
+        remaining -= len(body)
+        if len(chunk.chunk_text) > len(body):
+            break
+    return Reading(anchor.source_path, _span(anchor, used), "\n\n".join(parts))
+
+
+def _ordered(anchor: Hit, pool: list[Hit]) -> list[Hit]:
+    page = _page_of(anchor.locator)
+    if page is not None:
+        nearby = [
+            chunk
+            for chunk in pool
+            if (found := _page_of(chunk.locator)) is not None and found in {page - 1, page, page + 1}
+        ]
+        if not nearby:
+            nearby = [anchor]
+
+        def rank(chunk: Hit) -> tuple[int, int, str]:
+            found = _page_of(chunk.locator)
+            assert found is not None
+            if found == page:
+                band = 0
+            elif found == page - 1:
+                band = 1
+            else:
+                band = 2
+            first = 0 if chunk.chunk_id == anchor.chunk_id else 1
+            return band, first, chunk.locator
+
+        return sorted(nearby, key=rank)
+    ranged = _range_of(anchor.locator)
+    if ranged is None:
+        return [anchor]
+    kind = ranged[0]
+    same = [
+        chunk
+        for chunk in pool
+        if (item := _range_of(chunk.locator)) is not None and item[0] == kind
+    ]
+
+    def _start(chunk: Hit) -> int:
+        item = _range_of(chunk.locator)
+        assert item is not None
+        return item[1]
+
+    same.sort(key=_start)
+    ids = [chunk.chunk_id for chunk in same]
+    if anchor.chunk_id not in ids:
+        return [anchor]
+    index = ids.index(anchor.chunk_id)
+    start = max(0, index - 1)
+    return same[start : index + 2]
+
+
+def _span(anchor: Hit, used: list[Hit]) -> str:
+    if not used:
+        return anchor.locator
+    pages = [_page_of(chunk.locator) for chunk in used]
+    if all(page is not None for page in pages):
+        numbers = [page for page in pages if page is not None]
+        low, high = min(numbers), max(numbers)
+        if low == high:
+            return f"p. {low}"
+        return f"p. {low}-{high}"
+    ranges = [_range_of(chunk.locator) for chunk in used]
+    if all(item is not None and item[0] == "rows" for item in ranges):
+        starts = [item[1] for item in ranges if item is not None]
+        ends = [item[2] for item in ranges if item is not None]
+        return f"rows {min(starts)}-{max(ends)}"
+    if all(item is not None and item[0] == "lines" for item in ranges):
+        starts = [item[1] for item in ranges if item is not None]
+        ends = [item[2] for item in ranges if item is not None]
+        return f"lines {min(starts)}-{max(ends)}"
+    return anchor.locator
+
+
+def catalog_readings(
+    anchors: list[Hit],
+    load_file: Callable[[str], list[Hit]],
+) -> list[Reading]:
+    """Load each source once. A failed load reads that anchor alone."""
+    by_source: dict[str, list[Hit]] = {}
+    for anchor in anchors:
+        if anchor.source_path in by_source:
+            continue
+        try:
+            by_source[anchor.source_path] = list(load_file(anchor.source_path))
+        except Exception:
+            by_source[anchor.source_path] = []
+    return readings_for(anchors, by_source)
+
+
+def display_path(source_path: str, root: Path | None) -> str:
+    if root is None:
+        return source_path
+    from src.rag.cite import catalog_target
+
+    relative, _uri = catalog_target(source_path, root)
+    return relative or source_path
+
+
+def earlier_block(turns: Sequence[Earlier] | None) -> str:
+    """Labeled window. Empty when there is no stored turn."""
+    if not turns:
+        return ""
+    parts: list[str] = []
+    for turn in turns:
+        cited = ", ".join(turn.cited)
+        cited_line = f"Cited: {cited}" if cited else "Cited:"
+        parts.append(f"Question: {turn.question}\nAnswer: {turn.answer}\n{cited_line}")
+    return "Earlier:\n" + "\n\n".join(parts)
+
+
+def _answer_that_fits(turn: Earlier) -> Earlier:
+    if len(earlier_block([Earlier(turn.question, "", turn.cited)])) > THREAD_CAP:
+        return Earlier(turn.question, "", turn.cited)
+    answer = turn.answer
+    low = 0
+    high = len(answer)
+    best = 0
+    while low <= high:
+        mid = (low + high) // 2
+        candidate = Earlier(turn.question, answer[:mid], turn.cited)
+        if len(earlier_block([candidate])) <= THREAD_CAP:
+            best = mid
+            low = mid + 1
+        else:
+            high = mid - 1
+    return Earlier(turn.question, answer[:best], turn.cited)
+
+
+def fit_turns(turns: Sequence[Earlier]) -> list[Earlier]:
+    """Drop the oldest turn until the window and the character cap both fit."""
+    kept = list(turns)
+    while len(kept) > TURN_WINDOW:
+        del kept[0]
+    while len(kept) > 1 and len(earlier_block(kept)) > THREAD_CAP:
+        del kept[0]
+    if len(kept) == 1 and len(earlier_block(kept)) > THREAD_CAP:
+        return [_answer_that_fits(kept[0])]
+    return kept
+
+
+def thread_text(turns: Sequence[Earlier]) -> str:
+    return earlier_block(turns) or THREAD_EMPTY
+
+
+def reading_message(
+    question: str,
+    readings: list[Reading],
+    root: Path | None = None,
+    earlier: Sequence[Earlier] | None = None,
+) -> str:
+    blocks = [
+        f"[{index}] {display_path(reading.source_path, root)} | {reading.span}\n{reading.text}"
+        for index, reading in enumerate(readings, start=1)
+    ]
+    pages = "\n\n".join(blocks)
+    body = f"Question: {question}\n\nPages:\n{pages}\n\nQuestion again: {question}"
+    block = earlier_block(earlier)
+    if not block:
+        return body
+    return f"{block}\n\n{body}"
+
+
+def read_lines(readings: list[Reading], root: Path | None) -> str:
+    if not readings:
+        return ""
+    return "\n".join(
+        f"Read {reading.span} · {display_path(reading.source_path, root)}"
+        for reading in readings
+    )
+
+
+def draft_reading(paragraph: str, readings: list[Reading], root: Path | None) -> str:
+    lines = read_lines(readings, root)
+    tail = draft_tail(paragraph)
+    if not lines:
+        return tail
+    return f"\n{lines}{tail}"
+
+
+def pack_hits(hits: list[Hit]) -> list[Hit]:
+    """Top 4 by similarity, weakest first, each body capped at 1400 characters."""
+    ranked = sorted(hits, key=lambda hit: hit.similarity)[-PACK_LIMIT:]
+    return [_capped(hit) for hit in ranked]
+
+
+def user_message(question: str, hits: list[Hit]) -> str:
+    blocks = [
+        f"[{index}] {hit.source_path} | {hit.locator}\n{hit.chunk_text}"
+        for index, hit in enumerate(pack_hits(hits), start=1)
+    ]
+    fragments = "\n\n".join(blocks)
+    return f"Question: {question}\n\nFragments:\n{fragments}\n\nQuestion again: {question}"
+
+
+def guard(completion: str, hits: list[Hit], language: str) -> str:
+    corpus = "\n".join(hit.chunk_text for hit in pack_hits(hits))
+    return guard_text(completion, corpus, language)
+
+
+def guard_text(completion: str, corpus: str, language: str) -> str:
+    from src.rag.chat import plain_prose
+    from src.rag.engine import INSUFFICIENT
+
+    # Judge the sentence the user will see. Bold or code markers can hide a
+    # percent from the scan and then disappear, leaving a figure that was
+    # never in the cited text.
+    shown = plain_prose(completion)
+    kept = [sentence for sentence in _sentences(shown) if _sentence_ok(sentence, corpus)]
+    if not kept:
+        return INSUFFICIENT["es" if language == "es" else "en"]
+    return " ".join(kept)
+
+
+def user_message_from_note(question: str, note: str) -> str:
+    """One fragment: the findings note, uncapped, so a do-not-pool section stays in view."""
+    body = note.strip()
+    return f"Question: {question}\n\nFragments:\n[1] findings | note\n{body}\n\nQuestion again: {question}"
+
+
+def panel_and_support(
+    question: str,
+    hits: list[Hit],
+    *,
+    color: bool = False,
+    root: Path | None = None,
+) -> tuple[str, list[Hit], str]:
+    from src.rag.engine import Answer, format_answer, is_spanish, supporting_hits
+    from src.rag.view import render_ask
+
+    grounded = supporting_hits(question, hits)
+    language = "es" if is_spanish(question) else "en"
+    answer = Answer(
+        text=format_answer(question, hits, grounded),
+        hits=hits,
+        sufficient=bool(grounded),
+        language=language,
+    )
+    return render_ask(question, answer, color=color, root=root), grounded, language
+
+
+def draft_tail(paragraph: str) -> str:
+    return f"\nDraft\n{paragraph}"
+
+
+def render_draft(
+    question: str,
+    hits: list[Hit],
+    complete: Callable[[str, str], str],
+) -> str:
+    panel, grounded, language = panel_and_support(question, hits)
+    if not grounded:
+        return panel
+    paragraph = guard(complete(SYSTEM, user_message(question, grounded)), grounded, language)
+    return panel + "\n" + draft_tail(paragraph)
+
+
+def _capped(hit: Hit) -> Hit:
+    from src.rag.engine import Hit as HitRecord
+
+    if len(hit.chunk_text) <= BODY_CAP:
+        return hit
+    return HitRecord(
+        chunk_id=hit.chunk_id,
+        source_path=hit.source_path,
+        modality=hit.modality,
+        locator=hit.locator,
+        chunk_text=hit.chunk_text[:BODY_CAP],
+        similarity=hit.similarity,
+    )
+
+
+def _sentences(text: str) -> list[str]:
+    stripped = text.strip()
+    if not stripped:
+        return []
+    return [part.strip() for part in _SENTENCE_SPLIT.split(stripped) if part.strip()]
+
+
+def _sentence_ok(sentence: str, corpus: str) -> bool:
+    bare = _TAG_RE.sub("", sentence)
+    return all(claim in corpus for claim in _claims(bare))
+
+
+def _claims(text: str) -> list[str]:
+    from src.rag.engine import DOI_RE
+
+    claims: list[str] = []
+    for match in DOI_RE.finditer(text):
+        doi = match.group(0)
+        while doi.endswith(".") and DOI_RE.fullmatch(doi[:-1]):
+            doi = doi[:-1]
+        claims.append(doi)
+    claims.extend(match.group(0) for match in _PERCENT_RE.finditer(text))
+    claims.extend(match.group(0) for match in _RANGE_RE.finditer(text))
+    claims.extend(match.group(0) for match in _NUMBER_RE.finditer(text))
+    return claims

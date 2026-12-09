@@ -1,0 +1,25 @@
+[project]
+name = "local-catalogue"
+version = "0.1.0"
+description = "Local RAG skeleton: index your files, retrieve passages, and ask a local model for a cited paragraph."
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "duckdb>=2.0.0",
+    "httpx>=0.28.1",
+    "pandas>=2.3.3",
+    "pydantic>=2.14.2",
+    "pymupdf>=1.24,<2",
+    "torch>=2.2",
+    "trafilatura>=2.4.0",
+    "transformers>=5.18",
+]
+
+[project.optional-dependencies]
+notebook = [
+    "ipykernel>=7.4.0",
+    "mlx-embeddings>=0.1.0",
+    "mlx-lm>=0.32.2",
+    "sqlite-vec>=0.1.9",
+    "textual>=8.2.8",
+]

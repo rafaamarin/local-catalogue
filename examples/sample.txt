@@ -1,0 +1,5 @@
+Sample note
+
+A local catalog stores the files you place next to this tool.
+This sample sentence is the only passage in the example folder.
+The example figure is 17 percent, written here so a retrieval check can find it.

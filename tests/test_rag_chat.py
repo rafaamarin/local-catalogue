@@ -1,0 +1,423 @@
+"""Terminal chat loop. No index and no model."""
+
+from __future__ import annotations
+
+import os
+import unittest
+from unittest.mock import patch
+
+from src.rag.chat import (
+    BANNER,
+    HELP,
+    PROMPT,
+    Trace,
+    Turn,
+    explanation_text,
+    finding_cards,
+    format_sources,
+    is_findings_line,
+    plain_prose,
+    run_chat,
+)
+from src.rag.theme import paint, set_enabled, terminal_color, visible_width
+
+
+def _trace(label: str) -> Trace:
+    return Trace(text=f"full {label}", source=f"{label}.pdf", locator="p. 1")
+
+
+class ChatLoopTest(unittest.TestCase):
+    def test_quit_stops_before_the_next_line(self) -> None:
+        seen: list[str] = []
+
+        def ask(line: str) -> Turn:
+            seen.append(line)
+            return Turn("unused", [])
+
+        lines = iter(["/quit", "what is the figure"])
+        status = run_chat(lines, lambda _text: None, ask=ask, sources=lambda: "", reindex=lambda: "")
+        self.assertEqual(status, 0)
+        self.assertEqual(seen, [])
+        self.assertEqual(next(lines), "what is the figure")
+
+    def test_blank_line_does_not_ask(self) -> None:
+        seen: list[str] = []
+
+        def ask(line: str) -> Turn:
+            seen.append(line)
+            return Turn("answer", [])
+
+        run_chat(["", "/quit"], lambda _text: None, ask=ask, sources=lambda: "", reindex=lambda: "")
+        self.assertEqual(seen, [])
+
+    def test_question_then_open_uses_the_latest_traces(self) -> None:
+        written: list[str] = []
+
+        def ask(line: str) -> Turn:
+            if line == "first":
+                return Turn("panel one", [_trace("a")])
+            return Turn("panel two", [_trace("b"), _trace("c")])
+
+        run_chat(
+            ["first", "/open 1", "second", "/open 1", "/quit"],
+            written.append,
+            ask=ask,
+            sources=lambda: "sources",
+            reindex=lambda: "indexed",
+        )
+        text = "".join(written)
+        self.assertIn("panel one", text)
+        self.assertIn("a.pdf · p. 1\nfull a\n", text)
+        self.assertIn("b.pdf · p. 1\nfull b\n", text.split("panel two", 1)[1])
+        self.assertNotIn("full a", text.split("panel two", 1)[1])
+
+    def test_open_without_a_question_and_unknown_command(self) -> None:
+        written: list[str] = []
+        run_chat(
+            ["/open 1", "/sources", "/nope", "/quit"],
+            written.append,
+            ask=lambda _line: Turn("no", []),
+            sources=lambda: "12 chunks",
+            reindex=lambda: "",
+        )
+        text = "".join(written)
+        self.assertIn("Ask a question first.", text)
+        self.assertIn("12 chunks", text)
+        self.assertIn("Unknown command.", text)
+
+    def test_index_and_help_do_not_ask(self) -> None:
+        seen: list[str] = []
+        written: list[str] = []
+        run_chat(
+            ["/index", "/help", "/quit"],
+            written.append,
+            ask=lambda line: seen.append(line),
+            sources=lambda: "",
+            reindex=lambda: "chunk_count=3",
+        )
+        self.assertEqual(seen, [])
+        text = "".join(written)
+        self.assertIn("chunk_count=3", text)
+        self.assertIn("/open N", text)
+
+    def test_ask_error_returns_to_the_prompt(self) -> None:
+        written: list[str] = []
+
+        def ask(line: str) -> Turn:
+            if line == "bad":
+                raise RuntimeError("down")
+            return Turn("later", [])
+
+        status = run_chat(
+            ["bad", "ok", "/quit"],
+            written.append,
+            ask=ask,
+            sources=lambda: "",
+            reindex=lambda: "",
+        )
+        self.assertEqual(status, 0)
+        text = "".join(written)
+        self.assertIn("Error: down", text)
+        self.assertIn("later", text)
+
+
+class ChatTextTest(unittest.TestCase):
+    def test_findings_line_and_plain_prose(self) -> None:
+        self.assertTrue(is_findings_line("outcome=open group=oak"))
+        self.assertFalse(is_findings_line("what is the figure"))
+        self.assertEqual(
+            plain_prose("# Title\n\n**17%** and `19%`\n- kept apart"),
+            "Title\n\n17% and 19%\nkept apart",
+        )
+
+    def test_sources_sort_by_modality_then_path(self) -> None:
+        text = format_sources(
+            {
+                "chunk_count": 3,
+                "files_indexed": [
+                    {"path": "b.pdf", "modality": "pdf", "chunks": 2},
+                    {"path": "a.csv", "modality": "table", "chunks": 1},
+                ],
+            }
+        )
+        self.assertTrue(text.index("b.pdf") < text.index("a.csv"))
+
+
+def _row() -> dict:
+    return {
+        "record_id": "ROW-17",
+        "reported_value": "17%",
+        "exact_quote": "the figure was 17%",
+        "page_or_table": "p. 3",
+        "notes": "kept",
+    }
+
+
+class _TTY:
+    def __init__(self, tty: bool) -> None:
+        self._tty = tty
+
+    def isatty(self) -> bool:
+        return self._tty
+
+
+class ChatColorTest(unittest.TestCase):
+    def tearDown(self) -> None:
+        set_enabled(False)
+
+    def test_visible_width_ignores_sgr(self) -> None:
+        set_enabled(True)
+        with patch.dict(os.environ, {"NO_COLOR": ""}):
+            text = paint("accent", "catalog", bold=True)
+        self.assertNotEqual(text, "catalog")
+        self.assertIn("catalog", text)
+        self.assertEqual(visible_width(text), len("catalog"))
+        self.assertGreater(len(text), visible_width(text))
+
+    def test_no_color_forces_paint_plain(self) -> None:
+        set_enabled(True)
+        with patch.dict(os.environ, {"NO_COLOR": "1"}):
+            self.assertEqual(paint("title", "catalog"), "catalog")
+            self.assertEqual(paint("bad", "Error:", bold=True), "Error:")
+
+    def test_banner_keeps_catalog_when_color_is_on(self) -> None:
+        written: list[str] = []
+        set_enabled(True)
+        with patch.dict(os.environ, {"NO_COLOR": ""}):
+            mark = paint("title", "catalog")
+            run_chat(
+                ["/quit"],
+                written.append,
+                ask=lambda _line: Turn("unused", []),
+                sources=lambda: "",
+                reindex=lambda: "",
+            )
+        text = "".join(written)
+        banner = text.split("\n", 1)[0]
+        self.assertIn("catalog", banner)
+        self.assertIn(mark, banner)
+        self.assertNotEqual(mark, "catalog")
+        self.assertFalse(text.startswith(BANNER))
+
+    def test_color_off_banner_matches_the_plain_constant(self) -> None:
+        written: list[str] = []
+
+        def ask(_line: str) -> Turn:
+            raise AssertionError("asked")
+
+        run_chat(
+            ["/help", "/quit"],
+            written.append,
+            ask=ask,
+            sources=lambda: "",
+            reindex=lambda: "",
+        )
+        text = "".join(written)
+        self.assertTrue(text.startswith(BANNER + PROMPT))
+        self.assertIn(HELP, text)
+
+    def test_finding_card_keeps_value_and_record(self) -> None:
+        plain, _traces = finding_cards([_row()])
+        self.assertEqual(
+            plain,
+            '1  ROW-17  17%\n   "the figure was 17%"\n   p. 3  kept',
+        )
+        set_enabled(True)
+        with patch.dict(os.environ, {"NO_COLOR": ""}):
+            colored, _traces = finding_cards([_row()])
+            value = paint("value", "17%")
+            record = paint("accent", "ROW-17")
+        self.assertIn("17%", colored)
+        self.assertIn("ROW-17", colored)
+        self.assertIn(value, colored)
+        self.assertIn(record, colored)
+        self.assertNotEqual(colored, plain)
+
+    def test_open_leaves_the_quote_plain(self) -> None:
+        written: list[str] = []
+        set_enabled(True)
+        with patch.dict(os.environ, {"NO_COLOR": ""}):
+            run_chat(
+                ["q", "/open 1", "/quit"],
+                written.append,
+                ask=lambda _line: Turn("panel", [Trace("full quote", "a.pdf", "p. 4")]),
+                sources=lambda: "",
+                reindex=lambda: "",
+            )
+            text = "".join(written)
+            self.assertIn(paint("accent", "a.pdf"), text)
+            self.assertIn(paint("dim", " · p. 4"), text)
+        self.assertIn("\nfull quote\n", text)
+
+    def test_error_paints_only_the_label(self) -> None:
+        written: list[str] = []
+        set_enabled(True)
+
+        def ask(_line: str) -> Turn:
+            raise RuntimeError("down")
+
+        with patch.dict(os.environ, {"NO_COLOR": ""}):
+            run_chat(
+                ["bad", "/quit"],
+                written.append,
+                ask=ask,
+                sources=lambda: "",
+                reindex=lambda: "",
+            )
+            text = "".join(written)
+            self.assertIn(paint("bad", "Error:") + " down\n", text)
+
+    def test_sources_keep_the_path_plain(self) -> None:
+        set_enabled(True)
+        with patch.dict(os.environ, {"NO_COLOR": ""}):
+            text = format_sources(
+                {
+                    "chunk_count": 3,
+                    "files_indexed": [{"path": "b.pdf", "modality": "pdf", "chunks": 2}],
+                }
+            )
+            self.assertIn(paint("dim", "3 chunks"), text)
+            self.assertIn(paint("dim", f"{'pdf':8}"), text)
+            self.assertIn(paint("dim", f"{2:4}"), text)
+        self.assertTrue(text.endswith("b.pdf"))
+
+    def test_explanation_heading_leaves_the_paragraph_plain(self) -> None:
+        set_enabled(True)
+        with patch.dict(os.environ, {"NO_COLOR": ""}):
+            text = explanation_text("The rate was 17%.")
+            failed = explanation_text("The model did not answer (TimeoutError).", failed=True)
+            self.assertIn(paint("accent", "Explanation", bold=True), text)
+            self.assertIn(paint("warn", "The model did not answer (TimeoutError)."), failed)
+        self.assertTrue(text.endswith("\nThe rate was 17%."))
+
+    def test_terminal_color_respects_tty_term_and_no_color(self) -> None:
+        tty = _TTY(True)
+        base = {key: value for key, value in os.environ.items() if key != "NO_COLOR"}
+        base["TERM"] = "xterm-256color"
+        with patch.dict(os.environ, base, clear=True):
+            self.assertTrue(terminal_color(tty))
+            self.assertFalse(terminal_color(_TTY(False)))
+        dumb = dict(base)
+        dumb["TERM"] = "dumb"
+        with patch.dict(os.environ, dumb, clear=True):
+            self.assertFalse(terminal_color(tty))
+        with patch.dict(os.environ, {"NO_COLOR": "1", "TERM": "xterm-256color"}):
+            self.assertFalse(terminal_color(tty))
+        with patch.dict(os.environ, {"NO_COLOR": "", "TERM": "xterm-256color"}):
+            self.assertTrue(terminal_color(tty))
+
+
+class OpenFileTest(unittest.TestCase):
+    def test_open_calls_the_opener_and_prints_the_passage(self) -> None:
+        opened: list[str] = []
+        written: list[str] = []
+        run_chat(
+            ["q", "/open 1", "/quit"],
+            written.append,
+            ask=lambda _line: Turn(
+                "panel",
+                [Trace("full a", "a.pdf", "p. 1", target="file:///tmp/a.pdf")],
+            ),
+            sources=lambda: "",
+            reindex=lambda: "",
+            opener=opened.append,
+        )
+        self.assertEqual(opened, ["file:///tmp/a.pdf"])
+        text = "".join(written)
+        self.assertIn("full a", text)
+        self.assertNotIn("No file for this trace.", text)
+        self.assertNotIn("Could not open the file.", text)
+
+    def test_empty_target_does_not_call_the_opener(self) -> None:
+        opened: list[str] = []
+        written: list[str] = []
+        run_chat(
+            ["q", "/open 1", "/quit"],
+            written.append,
+            ask=lambda _line: Turn("panel", [Trace("full a", "a.pdf", "p. 1")]),
+            sources=lambda: "",
+            reindex=lambda: "",
+            opener=opened.append,
+        )
+        self.assertEqual(opened, [])
+        text = "".join(written)
+        self.assertIn("full a", text)
+        self.assertIn("No file for this trace.", text)
+
+    def test_failed_opener_prints_the_passage_and_the_error(self) -> None:
+        written: list[str] = []
+
+        def boom(_target: str) -> None:
+            raise OSError("nope")
+
+        run_chat(
+            ["q", "/open 1", "/quit"],
+            written.append,
+            ask=lambda _line: Turn(
+                "panel",
+                [Trace("full a", "a.pdf", "p. 1", target="file:///tmp/a.pdf")],
+            ),
+            sources=lambda: "",
+            reindex=lambda: "",
+            opener=boom,
+        )
+        text = "".join(written)
+        self.assertIn("full a", text)
+        self.assertIn("Could not open the file.", text)
+
+    def test_thread_prints_the_callable_and_does_not_ask(self) -> None:
+        seen: list[str] = []
+        written: list[str] = []
+
+        def ask(line: str) -> Turn:
+            seen.append(line)
+            return Turn("asked", [])
+
+        run_chat(
+            ["/thread", "what figure", "/quit"],
+            written.append,
+            ask=ask,
+            sources=lambda: "",
+            reindex=lambda: "",
+            thread=lambda: (
+                "Earlier:\nQuestion: stored question\nAnswer: stored answer\nCited: c1"
+            ),
+        )
+        self.assertEqual(seen, ["what figure"])
+        text = "".join(written)
+        self.assertIn("Question: stored question", text)
+        self.assertIn("Answer: stored answer", text)
+        self.assertNotIn("Unknown command.", text)
+
+    def test_thread_with_no_turns_prints_the_empty_line(self) -> None:
+        written: list[str] = []
+        run_chat(
+            ["/thread", "/quit"],
+            written.append,
+            ask=lambda _line: Turn("", []),
+            sources=lambda: "",
+            reindex=lambda: "",
+            thread=lambda: "This session has no turns yet.",
+        )
+        self.assertIn("This session has no turns yet.", "".join(written))
+
+    def test_help_and_guide_describe_opening_the_file(self) -> None:
+        from src.rag.chat import HOWTO
+
+        self.assertIn("/open N    open trace N and print the cited passage", HELP)
+        self.assertIn("/thread    print the turns this session still holds", HELP)
+        self.assertEqual(
+            BANNER,
+            "catalog · /sources /open N /thread /guide /index /help /quit\n",
+        )
+        self.assertIn(
+            "/thread prints the turns this session still holds and does not call the model.",
+            HOWTO,
+        )
+        self.assertIn("Cmd-click the path on a trace card to open the file.", HOWTO)
+        self.assertIn("The explanation reads the pages around the passage.", HOWTO)
+        self.assertIn(
+            "A figure is shown only when that text is in\n"
+            "the pages around the cited passage.",
+            HOWTO,
+        )
