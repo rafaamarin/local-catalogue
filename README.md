@@ -42,7 +42,7 @@ Traces list the ranked hits with path, page, and cosine score so you can open th
 | `RAG_LLM_URL` | Completion URL. Default `http://127.0.0.1:8080/v1/chat/completions`. |
 | `RAG_LLM_MODEL` | The `model` field. The same string the server was started with. Recommended: `google/medgemma-2-E4B-it`. |
 
-`ask` quotes retrieved text and does not call the writer. `draft` and `chat` send one HTTP request per question. You start the server. `python -m src.rag serve` does not start one.
+`ask` quotes retrieved text and does not call the writer. `draft` and `chat` normally send one completion request per supported question. You start the server. `python -m src.rag serve` does not start one.
 
 When `RAG_LLM_MODEL` is unset, the client reads `GET /v1/models`. One id marked loaded wins. If none are marked loaded and the list has one id, that id is sent. An empty list tells you to set `RAG_LLM_MODEL`. Otherwise the client raises and does not POST. Each writer request is one system message, one user message, a configurable output limit of 1,500 tokens by default (`max_tokens`), and `chat_template_kwargs.enable_thinking` false so MedGemma 2 does not burn the budget on hidden reasoning.
 
@@ -140,8 +140,15 @@ CLI flags take precedence over environment variables. Set the context limit to m
 | `--evidence-chars` | `RAG_EVIDENCE_CHARS` | 24000 | Shared catalog evidence characters |
 | `--context-tokens` | `RAG_CONTEXT_TOKENS` | 32768 | Total writer context |
 | `--max-tokens` | `RAG_MAX_TOKENS` | 1500 | Reserved answer tokens |
+| `--images` | `RAG_IMAGES` | 0 | Maximum rendered pages for draft and chat |
 
 The client reserves the output and 128 template tokens, then counts each UTF-8 byte of message text as one token. This conservative estimate for byte-level tokenizers can leave room unused. Actual tokenization and template size depend on the server. Oversized questions fail locally. The terminal discloses clipped catalog input and writer length stops. The numeric guard sees only supplied evidence. Structured findings notes remain whole or fail the combined budget check.
+
+## PDF images
+
+Rebuild with `index` to store page thumbnails alongside text inside the local database. Search still uses text, including captions. Pages containing only pixels need nearby searchable text. The client selects the cited page or a likely facing picture based on layout and caption cues.
+
+For a trusted multimodal writer, try `python -m src.rag draft --images 1 "What does this photograph show?"` with a subject from your catalog. Only opt-in requests send page JPEGs to the configured endpoint as OpenAI `image_url` parts. The client estimates 1,024 extra tokens per image. Check your server's actual image cost. If a writer rejects the format with HTTP 400, 415 or 422, the client retries once with the same text and discloses the fallback. Other failures are reported.
 
 ## Local sessions
 

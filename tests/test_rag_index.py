@@ -82,6 +82,7 @@ class StaleIndexTest(unittest.TestCase):
                     "chunk_count": 1,
                     "inputs": {},
                     "layout": "blocks",
+                    "page_images": True,
                 }
             ),
             encoding="utf-8",

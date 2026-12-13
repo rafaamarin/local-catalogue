@@ -13,6 +13,7 @@ class Options:
     evidence_chars: int = 24000
     context_tokens: int = 32768
     max_tokens: int = 1500
+    images: int = 0
 
     @property
     def input_bytes(self) -> int:
@@ -22,6 +23,8 @@ class Options:
     def __post_init__(self):
         if self.k < 1 or self.history_chars < 0 or self.evidence_chars < 1 or self.max_tokens < 1:
             raise ValueError("Budgets must be positive. History may be zero.")
+        if self.images < 0:
+            raise ValueError("--images cannot be negative")
         if self.input_bytes <= 0:
             raise ValueError("Context must fit output tokens plus template and input.")
 

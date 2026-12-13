@@ -5,6 +5,9 @@ from __future__ import annotations
 import argparse
 import os
 import re
+from dataclasses import replace
+from collections.abc import Sequence
+from typing import TYPE_CHECKING
 from pathlib import Path
 
 import httpx
@@ -12,6 +15,9 @@ import httpx
 from src.rag.draft import Earlier, thread_text
 from src.rag.options import Options, add_options, options
 from src.rag.session import Session, resolve, source_hint
+
+if TYPE_CHECKING:
+    from src.rag.images import PageImage
 
 _COMPLETION_URL = "http://127.0.0.1:8080/v1/chat/completions"
 _CHAT_SUFFIX = "/chat/completions"
@@ -87,23 +93,30 @@ def _listed_model_id(body: object) -> str | None:
     return None
 
 
-def completion_payload(system: str, user: str, limits: Options = Options()) -> dict:
+def completion_payload(system: str, user: str, limits: Options = Options(),
+                       images: Sequence[PageImage] = ()) -> dict:
     if len(system.encode()) + len(user.encode()) > limits.input_bytes:
         raise ValueError("Prompt exceeds the input budget. Increase --context-tokens.")
+    content = user
+    if images:
+        content = [{"type": "text", "text": user}]
+        for image in images:
+            content.extend(image.parts())
     return {
         "model": completion_model(),
         "messages": [
             {"role": "system", "content": system},
-            {"role": "user", "content": user},
+            {"role": "user", "content": content},
         ],
         "max_tokens": limits.max_tokens,
         "chat_template_kwargs": {"enable_thinking": False},
     }
 
 
-def complete_chat(system: str, user: str, limits: Options = Options()) -> str:
+def complete_chat(system: str, user: str, limits: Options = Options(),
+                  images: Sequence[PageImage] = ()) -> str:
     """POST one chat completion to the OpenAI-compatible server already running."""
-    payload = completion_payload(system, user, limits)
+    payload = completion_payload(system, user, limits, images)
     response = httpx.post(
         completion_url(),
         json=payload,
@@ -315,7 +328,23 @@ def _catalog_turn(
 
         # Keep prompt slots, trace cards and /open aligned after trimming.
         prior = recall.turns if recall else []
-        prompt = fit_prompt(question, evidence.readings, root, prior, limits)
+        images = []
+        budget = limits
+        if limits.images:
+            from src.rag.images import IMAGE_ALLOWANCE, page_images
+
+            images = page_images(evidence.anchors, limits.images)
+            while images:
+                try:
+                    budget = replace(limits, context_tokens=limits.context_tokens - len(images) * IMAGE_ALLOWANCE)
+                    prompt = fit_prompt(question, evidence.readings, root, prior, budget)
+                    break
+                except ValueError:
+                    images.pop()
+        if not images:
+            budget = limits
+            prompt = fit_prompt(question, evidence.readings, root, prior, limits)
+        images = [image for image in images if image.citation <= len(prompt.readings)]
         readings = prompt.readings
         packed = evidence.anchors[:len(readings)]
         panel, _, language = panel_and_support(query, packed, color=color, root=root)
@@ -326,8 +355,18 @@ def _catalog_turn(
 
         def complete() -> str:
             emit(Step("answer", f"{len(readings)} passages"))
-            raw = complete_chat(READING, prompt.user, limits=limits)
-            return guard_cited(plain(raw), readings, language)
+            notice = ""
+            if limits.images and not images:
+                notice = "No page image available within budget. Used text only."
+            try:
+                raw = complete_chat(READING, prompt.user, limits=budget, images=images)
+            except httpx.HTTPStatusError as exc:
+                if not images or exc.response.status_code not in (400, 415, 422):
+                    raise
+                notice = "Writer rejected image input. Retried with text only."
+                raw = complete_chat(READING, prompt.user, limits=limits)
+            answer = guard_cited(plain(raw), readings, language)
+            return f"{answer}\n{notice}" if notice else answer
 
         def shown(paragraph: str, *, failed: bool = False) -> str:
             body = _explained(

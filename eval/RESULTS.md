@@ -125,6 +125,8 @@ Same environment, v1 labels, query order within splits and warm-up as above. Eac
 | [Joint writer budget](results/budgets.json) | heldout | 95.00% | 100.00% | 100.00% | 0.9708 | 98.75% | 83.82 / 123.63 | `.venv/bin/python -m src.rag eval --split all --label budgets` |
 | [Bounded evidence search](results/agent.json) | dev | 95.00% | 100.00% | 100.00% | 0.9750 | 100.00% | 76.60 / 100.52 | `.venv/bin/python -m src.rag eval --split all --label agent` |
 | [Bounded evidence search](results/agent.json) | heldout | 95.00% | 100.00% | 100.00% | 0.9708 | 98.75% | 77.48 / 103.85 | `.venv/bin/python -m src.rag eval --split all --label agent` |
+| [Page images](results/images.json) | dev | 95.00% | 100.00% | 100.00% | 0.9750 | 100.00% | 81.88 / 114.93 | `.venv/bin/python -m src.rag eval --split all --label images` |
+| [Page images](results/images.json) | heldout | 95.00% | 100.00% | 100.00% | 0.9708 | 98.75% | 84.83 / 98.67 | `.venv/bin/python -m src.rag eval --split all --label images` |
 <!-- eval rows -->
 
 Rebuilt with `time .venv/bin/python -m src.rag index --data data/raw` before the reliability row. This took 1m38.536s for 459 chunks. The new index stores SHA-256 fingerprints and authoritative metadata inside the database. `.venv/bin/python -m unittest tests.test_rag_index tests.test_rag_eval tests.test_rag_cite tests.test_rag_draft` passed 96 tests including failure injection, same-length input replacement and FIFO eviction.
@@ -171,5 +173,23 @@ with tempfile.TemporaryDirectory() as cache:
         result = gather(case.question, Options(), steps.append)
         prompt = fit_prompt(case.question, result.readings, None, [], Options()) if result.anchors else None
         print(case.id, [s.stage for s in steps], page_ranks(case,result.anchors), [r.span for r in prompt.readings] if prompt else [])
+PY
+```
+
+### Rendered pages
+
+`time .venv/bin/python -m src.rag index --data data/raw` took 1m25.422s for 646 chunks with thumbnails. The check below counted 247 pages and 18,082,191 JPEG bytes. Earth captions on pages 68 and 83 selected pages 69 and 82 respectively. This confirms the links, without scoring a vision model. `.venv/bin/python -m unittest tests.test_rag_images tests.test_rag_index tests.test_rag_options tests.test_rag_agent` passed 19 tests.
+
+```bash
+.venv/bin/python - <<'PY'
+from src.rag.engine import connect, file_chunks
+from src.rag.images import page_images
+from src.rag.ranking import page_key
+with connect(read_only=True) as con:
+    print(con.execute("SELECT count(*), sum(octet_length(jpeg)) FROM page_images").fetchone())
+hits = file_chunks("data/raw/earth_at_night_508.pdf")
+for page in ("68", "83"):
+    anchor = next(h for h in hits if page_key(h)[1] == page)
+    print(page, [(im.page, len(im.jpeg)) for im in page_images([anchor], 1)])
 PY
 ```

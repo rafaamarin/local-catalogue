@@ -687,7 +687,7 @@ def index_catalog(rebuild: bool = True, data_dir: Path | None = None) -> dict[st
         require_current_index(manifest)
         data_dir = data_dir or ROOT / manifest.get("data_dir", "data")
         if (manifest["chunk_count"] == stored_chunk_count() > 0
-                and manifest.get("layout") == "blocks"
+                and manifest.get("layout") == "blocks" and manifest.get("page_images")
                 and manifest.get("inputs") == input_fingerprints(data_dir)):
             return manifest
     data_dir = data_dir or DATA_DIR
@@ -718,6 +718,7 @@ def index_catalog(rebuild: bool = True, data_dir: Path | None = None) -> dict[st
         "data_dir": rel_path(data_dir),
         "inputs": inputs,
         "layout": "blocks",
+        "page_images": True,
     }
     DB_PATH.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=DB_PATH.parent) as tmp:
@@ -735,7 +736,10 @@ def index_catalog(rebuild: bool = True, data_dir: Path | None = None) -> dict[st
 
 
 def _build_database(path: Path, chunks: list[Chunk], vectors: list[list[float]], payload: str) -> None:
+    from src.rag.images import index_pages
+
     with duckdb.connect(str(path)) as con:
+        index_pages(con, ROOT, {chunk.source_path for chunk in chunks if chunk.modality == "pdf"})
         con.execute("CREATE TABLE catalog_metadata AS SELECT ? AS payload", [payload])
         con.execute(
             f"""
