@@ -8,11 +8,15 @@ The catalog surface is `python -m src.rag`. `src/notebook` is a separate in-proc
 
 Do not load the notebook model while the writer server is up. Do not start a second model server. If the server does not answer, the turn says the model is unreachable. Do not launch another copy.
 
-The writer contract and `RAG_EMBED_MODEL` are in `README.md`: `RAG_LLM_URL`, `RAG_LLM_MODEL`, the `/v1/models` lookup, and `max_tokens` 512. On Apple Silicon the writer we use is `mlx-lm`.
+The writer contract and `RAG_EMBED_MODEL` are in `README.md`: `RAG_LLM_URL`, `RAG_LLM_MODEL`, the `/v1/models` lookup, and the current 512-token completion default. The owner has approved making the output and context budgets configurable. Update the contract and request tests together when implementing them. On Apple Silicon the writer we use is `mlx-lm`.
 
 ## Memory
 
-A chat session keeps four turns. The block fits in 4000 characters and is lost when the process exits. Leave those constants until a real session says otherwise.
+The baseline chat window keeps up to four turns, targets 4,000 characters and is lost on exit. The owner has approved persistent sessions and a configurable prompt window. Keep stored history separate from the window sent to the writer. Update README and tests alongside runtime changes.
+
+## Retrieval evaluation
+
+Use `python -m src.rag eval --split dev` during development. Freeze changes before scoring heldout. Keep published questions, gold pages and splits fixed. Version additions in a new set. Keep local PDF files and `rag_index/` out of git.
 
 ## Rules
 

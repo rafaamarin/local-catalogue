@@ -1,4 +1,4 @@
-"""CLI: python -m src.rag index|ask|draft|chat|check|investigate|read"""
+"""CLI: python -m src.rag index|ask|draft|chat|eval|check|investigate|read"""
 
 from __future__ import annotations
 
@@ -430,6 +430,12 @@ def main() -> None:
     chat_parser = sub.add_parser("chat", help="stay open: retrieve, then explain with the local model")
     chat_parser.add_argument("--guide", action="store_true", help="print the how-to and exit")
 
+    evaluate = sub.add_parser("eval", help="measure PDF page retrieval without the writer")
+    evaluate.add_argument("--set", type=Path, default=Path("eval/nasa_v1.jsonl"))
+    evaluate.add_argument("--k", type=int, default=5, help="MRR and recall cutoff (always fetch at least 5)")
+    evaluate.add_argument("--split", choices=("dev", "heldout", "all"), default="dev")
+    evaluate.add_argument("--label", help="result filename stem under eval/results/")
+
     sub.add_parser("check", help="assert retrieval against the example note")
 
     investigate_parser = sub.add_parser("investigate", help="filter a findings table into a note")
@@ -578,6 +584,14 @@ def main() -> None:
             print(HOWTO, end="")
             return
         raise SystemExit(_chat())
+    if args.cmd == "eval":
+        from src.rag.evaluation import run_eval
+
+        try:
+            run_eval(args.set, args.split, args.k, args.label)
+        except (OSError, ValueError, RuntimeError) as exc:
+            raise SystemExit(str(exc)) from None
+        return
     if args.cmd == "check":
         from src.rag.check import run_check
 

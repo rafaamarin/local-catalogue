@@ -44,11 +44,11 @@ Traces list the ranked hits with path, page, and cosine score so you can open th
 
 `ask` quotes retrieved text and does not call the writer. `draft` and `chat` send one HTTP request per question. You start the server. `python -m src.rag serve` does not start one.
 
-When `RAG_LLM_MODEL` is unset, the client reads `GET /v1/models`. One id marked loaded wins. If none are marked loaded and the list has one id, that id is sent. An empty list tells you to set `RAG_LLM_MODEL`. Otherwise the client raises and does not POST. Each writer request is one system message, one user message, `max_tokens` 512, and `chat_template_kwargs.enable_thinking` false so MedGemma 2 does not burn the budget on hidden reasoning.
+When `RAG_LLM_MODEL` is unset, the client reads `GET /v1/models`. One id marked loaded wins. If none are marked loaded and the list has one id, that id is sent. An empty list tells you to set `RAG_LLM_MODEL`. Otherwise the client raises and does not POST. Each writer request is one system message, one user message, a current output limit of 512 tokens (`max_tokens`), and `chat_template_kwargs.enable_thinking` false so MedGemma 2 does not burn the budget on hidden reasoning.
 
 ## Prerequisites
 
-Python 3.12 and [uv](https://docs.astral.sh/uv/). `RAG_EMBED_MODEL` is required for `index`, `ask`, `draft`, and `chat` — there is no default.
+Python 3.12 and [uv](https://docs.astral.sh/uv/). `RAG_EMBED_MODEL` is required for `index`, `eval`, `ask`, `draft`, and `chat` — there is no default.
 
 The first `index` downloads the embedding model into `~/.cache/huggingface`. You need network once, Hub access for that id (account, license accept, and `hf auth login` when the repo is gated), and disk for the cache.
 
@@ -127,6 +127,19 @@ Ollama listens on port 11434. `RAG_LLM_MODEL` is the tag you started the server 
 4. Read. For each hit, the tool loads that page plus the page on either side, up to 6,000 characters.
 5. Write. Those pages go to the local server. On Apple Silicon that server is `mlx-lm` started with `google/medgemma-2-E4B-it`. On Windows and Linux it is Ollama, llama.cpp, or vLLM started with that same model. A number guard drops any sentence whose figures are missing from the pages.
 
-Rebuild the index when the files change and when the embedding id changes. Chat keeps the last four turns, up to 4,000 characters, and loses them on exit. A short follow-up is searched with the previous question. In chat, `/help` lists `/sources`, `/open N`, `/thread`, `/index`, and `/quit`.
+Rebuild the index when the files change and when the embedding id changes. Chat currently keeps up to four turns in memory. It drops older turns when the formatted block exceeds 4,000 characters and loses the history on exit. Only follow-ups with fewer than four distinct content tokens reuse the previous question in search. Persistent sessions and configurable input and output budgets are planned. The current output limit applies to the writer alone. In chat, `/help` lists `/sources`, `/open N`, `/thread`, `/index`, and `/quit`.
 
 `check` indexes `data-example/` in a temporary directory. `investigate` and `read` filter a findings table under `data/processed/`. That table is not in the clone.
+
+
+## Evaluate retrieval
+
+With the NASA files above in `data/raw/`, run from the repository root. Indexing replaces the current catalog. Evaluation uses a temporary query cache and needs no writer.
+
+```bash
+export RAG_EMBED_MODEL=google/embeddinggemma-2
+.venv/bin/python -m src.rag index --data data/raw
+.venv/bin/python -m src.rag eval --set eval/nasa_v1.jsonl --split dev --k 5
+```
+
+The defaults are the NASA set, `dev` and a cutoff of five. Use `--label` to name the report in `eval/results/`. The CLI always reports hit@1, hit@3 and hit@5. It also reports hit rate, mean reciprocal rank and mean page recall at the requested cutoff. Use `--split heldout` or `--split all` only for frozen comparisons. See [the baseline and dataset contract](eval/RESULTS.md) and [the architecture review](docs-review/DIAGNOSIS.md).
