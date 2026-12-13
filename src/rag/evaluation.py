@@ -120,11 +120,8 @@ def measure(cases: list[Case], k: int) -> list[Observation]:
             engine._QUERY_MEMORY = {}
             engine.INDEX_DIR = Path(tmp) / "warmup"
             engine.retrieve("Retrieval timing warmup", k=depth)
-            for i, case in enumerate(cases):
-                # Rotate before the current engine's broken eviction path.
-                if i % engine._QUERY_CACHE_LIMIT == 0:
-                    engine._QUERY_MEMORY.clear()
-                    engine.INDEX_DIR = Path(tmp) / str(i)
+            engine.INDEX_DIR = Path(tmp) / "queries"
+            for case in cases:
                 start = time.perf_counter()
                 hits = engine.retrieve(case.question, k=depth)
                 ms = (time.perf_counter() - start) * 1000
@@ -141,9 +138,9 @@ def run_eval(path: Path, split: str, k: int, label: str | None) -> None:
     if label is not None and not re.fullmatch(r"[\w-][\w.-]*", label):
         raise ValueError("--label must be a filename without directory components")
     cases = load_cases(path, split)
-    if not engine.MANIFEST_PATH.exists() or not engine.DB_PATH.exists():
+    if not engine.DB_PATH.exists():
         raise FileNotFoundError("No index yet. Run: python -m src.rag index --data data/raw")
-    manifest = json.loads(engine.MANIFEST_PATH.read_text(encoding="utf-8"))
+    manifest = engine.read_manifest()
     docs = Counter(Path(f["path"]).name for f in manifest["files_indexed"])
     for doc in sorted({case.doc for case in cases}):
         if docs[doc] != 1:

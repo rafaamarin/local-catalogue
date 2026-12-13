@@ -13,6 +13,7 @@ import hashlib
 import json
 import os
 import re
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -351,8 +352,7 @@ def collect_chunks(
                 skipped.append({"path": source, "reason": f"unsupported suffix {suffix or '(none)'}"})
                 continue
         except Exception as exc:
-            skipped.append({"path": source, "reason": f"{type(exc).__name__}: {exc}"})
-            continue
+            raise RuntimeError(f"Could not index {source}: {exc}") from exc
         chunks.extend(file_chunks)
         indexed.append(
             {
@@ -424,7 +424,7 @@ _EMBED_MAX_TOKENS = 8192
 # keeps 8192 tokens, so a prefix that already fills that window is the same vector.
 _EMBED_CLIP_CHARS = 32768
 _QUERY_CACHE_LIMIT = 128
-_QUERY_MEMORY: dict[tuple[str, str], list[float]] = {}
+_QUERY_MEMORY: dict[tuple[str, str, str], list[float]] = {}
 
 
 def group_embed_indexes(
@@ -547,7 +547,7 @@ def _read_query_cache(path: Path) -> dict[str, list[float]]:
         payload = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         return {}
-    if payload.get("model") != f"{embedding_model()}:{EMBED_DIM}":
+    if not isinstance(payload, dict) or payload.get("model") != f"{embedding_model()}:{EMBED_DIM}":
         return {}
     items = payload.get("items")
     if not isinstance(items, dict):
@@ -568,15 +568,16 @@ def _write_query_cache(path: Path, items: dict[str, list[float]]) -> None:
         "model": f"{embedding_model()}:{EMBED_DIM}",
         "items": {key: _pack_vector(value) for key, value in items.items()},
     }
-    temporary = path.with_suffix(".json.tmp")
-    temporary.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
-    temporary.replace(path)
+    with tempfile.TemporaryDirectory(dir=path.parent) as tmp:
+        temporary = Path(tmp) / path.name
+        temporary.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        temporary.replace(path)
 
 
 def cached_query_vector(question: str, path: Path | None = None) -> list[float]:
     """Return the query vector. A repeat question skips the embedder."""
     path = path or _query_cache_path()
-    memory_key = (str(path), question)
+    memory_key = (str(path), embedding_model(), question)
     cached = _QUERY_MEMORY.get(memory_key)
     if cached is not None:
         return cached
@@ -589,8 +590,9 @@ def cached_query_vector(question: str, path: Path | None = None) -> list[float]:
     items.pop(question, None)
     items[question] = vector
     while len(items) > _QUERY_CACHE_LIMIT:
-        dropped, _ = items.popitem(last=False)
-        _QUERY_MEMORY.pop((str(path), dropped), None)
+        dropped = next(iter(items))
+        del items[dropped]
+        _QUERY_MEMORY.pop((str(path), embedding_model(), dropped), None)
     _write_query_cache(path, items)
     _QUERY_MEMORY[memory_key] = vector
     return vector
@@ -654,14 +656,39 @@ def require_current_index(manifest: dict) -> None:
     )
 
 
+def input_fingerprints(data_dir: Path) -> dict[str, str]:
+    paths = iter_catalog_files(data_dir)
+    scope = ROOT / "data/processed/literature_catalog.csv"
+    if scope.is_file() and scope not in paths:
+        paths.append(scope)
+    hashes = {}
+    for path in paths:
+        with path.open("rb") as file:
+            hashes[rel_path(path)] = hashlib.file_digest(file, "sha256").hexdigest()
+    return hashes
+
+
+def read_manifest(con=None) -> dict:
+    """Metadata lives in the same snapshot as the vectors. Support legacy indexes."""
+    if con is None:
+        with connect(read_only=True) as db:
+            return read_manifest(db)
+    try:
+        return json.loads(con.execute("SELECT payload FROM catalog_metadata").fetchone()[0])
+    except duckdb.CatalogException:
+        return json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
+
+
 def index_catalog(rebuild: bool = True, data_dir: Path | None = None) -> dict[str, object]:
-    if not rebuild and MANIFEST_PATH.exists() and DB_PATH.exists():
-        manifest = json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
-        stored = stored_chunk_count()
-        if int(manifest.get("chunk_count", 0)) == stored and stored > 0:
-            require_current_index(manifest)
+    if not rebuild and DB_PATH.exists():
+        manifest = read_manifest()
+        require_current_index(manifest)
+        data_dir = data_dir or ROOT / manifest.get("data_dir", "data")
+        if (manifest["chunk_count"] == stored_chunk_count() > 0
+                and manifest.get("inputs") == input_fingerprints(data_dir)):
             return manifest
     data_dir = data_dir or DATA_DIR
+    inputs = input_fingerprints(data_dir)
     chunks, indexed, skipped, empty_pages = collect_chunks(data_dir)
     if not chunks:
         raise RuntimeError(f"no chunks produced from {data_dir}")
@@ -670,9 +697,42 @@ def index_catalog(rebuild: bool = True, data_dir: Path | None = None) -> dict[st
         [chunk.chunk_text for chunk in chunks],
         prompt_name=DOCUMENT_PROMPT,
     )
-    con = connect()
-    try:
-        con.execute("DROP TABLE IF EXISTS chunks")
+    counts: dict[str, int] = {}
+    for item in indexed:
+        modality = str(item["modality"])
+        counts[modality] = counts.get(modality, 0) + 1
+    manifest: dict[str, object] = {
+        "model_name": embedding_model(),
+        "embedding_dim": EMBED_DIM,
+        "similarity": "array_cosine_similarity",
+        "vector_db": "duckdb",
+        "vector_db_path": DB_PATH.relative_to(ROOT).as_posix(),
+        "chunk_count": len(chunks),
+        "counts_by_modality": counts,
+        "files_indexed": indexed,
+        "files_skipped": skipped,
+        "empty_pdf_pages": empty_pages,
+        "data_dir": rel_path(data_dir),
+        "inputs": inputs,
+    }
+    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=DB_PATH.parent) as tmp:
+        staged = Path(tmp) / DB_PATH.name
+        payload = json.dumps(manifest, indent=2, ensure_ascii=False) + "\n"
+        _build_database(staged, chunks, vectors, payload)
+        if input_fingerprints(data_dir) != inputs:
+            raise RuntimeError("Catalog inputs changed during indexing. Retry the build.")
+        mirror = Path(tmp) / MANIFEST_PATH.name
+        mirror.write_text(payload, encoding="utf-8")
+        staged.replace(DB_PATH)  # single commit point for data and metadata
+        mirror.replace(MANIFEST_PATH)  # human-readable copy only
+    print(f"wrote {manifest['vector_db_path']} chunks={len(chunks)}")
+    return manifest
+
+
+def _build_database(path: Path, chunks: list[Chunk], vectors: list[list[float]], payload: str) -> None:
+    with duckdb.connect(str(path)) as con:
+        con.execute("CREATE TABLE catalog_metadata AS SELECT ? AS payload", [payload])
         con.execute(
             f"""
             CREATE TABLE chunks (
@@ -694,36 +754,14 @@ def index_catalog(rebuild: bool = True, data_dir: Path | None = None) -> dict[st
                 chunk.chunk_text,
                 vector,
             )
-            for chunk, vector in zip(chunks, vectors)
+            for chunk, vector in zip(chunks, vectors, strict=True)
         ]
         con.executemany("INSERT INTO chunks VALUES (?, ?, ?, ?, ?, ?)", rows)
         probe = con.execute(
             "SELECT min(array_cosine_similarity(embedding, embedding)) FROM chunks"
         ).fetchone()
-        if probe is None or float(probe[0]) < 0.99:
+        if probe is None or not 0.99 <= float(probe[0]) <= 1.01:
             raise RuntimeError(f"cosine self-similarity failed: {probe}")
-    finally:
-        con.close()
-    counts: dict[str, int] = {}
-    for item in indexed:
-        modality = str(item["modality"])
-        counts[modality] = counts.get(modality, 0) + 1
-    manifest: dict[str, object] = {
-        "model_name": embedding_model(),
-        "embedding_dim": EMBED_DIM,
-        "similarity": "array_cosine_similarity",
-        "vector_db": "duckdb",
-        "vector_db_path": DB_PATH.relative_to(ROOT).as_posix(),
-        "chunk_count": len(chunks),
-        "counts_by_modality": counts,
-        "files_indexed": indexed,
-        "files_skipped": skipped,
-        "empty_pdf_pages": empty_pages,
-        "data_dir": rel_path(data_dir) if data_dir.resolve().is_relative_to(ROOT) else str(data_dir),
-    }
-    MANIFEST_PATH.write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    print(f"wrote {manifest['vector_db_path']} chunks={len(chunks)}")
-    return manifest
 
 
 def content_tokens(question: str) -> list[str]:
@@ -859,15 +897,15 @@ def _contains_all(hit: Hit, needles: list[str]) -> bool:
 
 
 def retrieve(question: str, k: int = 8) -> list[Hit]:
-    if not DB_PATH.exists() or not MANIFEST_PATH.exists():
+    if not DB_PATH.exists():
         raise FileNotFoundError("No index yet. Run: python -m src.rag index")
-    require_current_index(json.loads(MANIFEST_PATH.read_text(encoding="utf-8")))
     k = max(1, k)
-    vector = cached_query_vector(question)
     required, wants_email = query_needles(question)
     phrases = [] if required else name_phrases(question)
     con = connect(read_only=True)
     try:
+        require_current_index(read_manifest(con))
+        vector = cached_query_vector(question)
         # ponytail: lexical pass is contains() over the chunk table, not FTS.
         # Upgrade path: a DuckDB FTS index if exact-id questions get slow.
         semantic = semantic_hits(con, vector, max(k, 24))

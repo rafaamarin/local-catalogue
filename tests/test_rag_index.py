@@ -80,6 +80,7 @@ class StaleIndexTest(unittest.TestCase):
                     "model_name": model_name,
                     "embedding_dim": dim,
                     "chunk_count": 1,
+                    "inputs": {},
                 }
             ),
             encoding="utf-8",
@@ -87,7 +88,8 @@ class StaleIndexTest(unittest.TestCase):
 
     def test_fast_path_keeps_an_index_from_this_model(self) -> None:
         self._write_index(embedding_model(), EMBED_DIM)
-        manifest = index_catalog(rebuild=False)
+        with patch.object(engine, "input_fingerprints", return_value={}):
+            manifest = index_catalog(rebuild=False)
         self.assertEqual(manifest["model_name"], embedding_model())
         self.assertEqual(manifest["embedding_dim"], EMBED_DIM)
 
@@ -160,3 +162,65 @@ class EmbedGroupTest(unittest.TestCase):
             third = cached_query_vector("oak figure", path)
         self.assertEqual(third, first)
         self.assertEqual(calls, ["oak figure"])
+
+
+class ReliabilityTest(unittest.TestCase):
+    def test_eviction_keeps_newest_vectors_in_memory_and_on_disk(self):
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.dict(os.environ, RAG_EMBED_MODEL="fake"),
+            patch.object(engine, "_QUERY_CACHE_LIMIT", 2),
+            patch.object(engine, "_QUERY_MEMORY", {}),
+            patch.object(engine, "embed_texts", return_value=[[0.25] * EMBED_DIM]) as embed,
+        ):
+            path = Path(tmp) / "cache.json"
+            for question in ("one", "two", "three", "two"):
+                cached_query_vector(question, path)
+            self.assertEqual(embed.call_count, 3)
+            self.assertEqual(list(engine._read_query_cache(path)), ["two", "three"])
+            self.assertEqual([key[-1] for key in engine._QUERY_MEMORY], ["two", "three"])
+            cached_query_vector("one", path)
+            self.assertEqual(embed.call_count, 4)
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(dir=engine.ROOT)
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.data = self.root / "corpus"
+        self.data.mkdir()
+        self.file = self.data / "note.txt"
+        self.file.write_text("one")
+        self.enterContext(patch.multiple(engine, DB_PATH=self.root / "db.duckdb",
+                                         MANIFEST_PATH=self.root / "manifest.json"))
+        self.enterContext(patch.dict(os.environ, RAG_EMBED_MODEL="fake"))
+        self.embed = self.enterContext(patch.object(engine, "embed_texts",
+                                                   return_value=[[0.25] * EMBED_DIM]))
+
+    def test_reuse_rechecks_bytes_and_ignores_a_stale_mirror(self):
+        first = index_catalog(data_dir=self.data)
+        engine.MANIFEST_PATH.write_text("{}")
+        self.assertEqual(index_catalog(rebuild=False), first)
+        self.assertEqual(self.embed.call_count, 1)
+        self.file.write_text("two")
+        new = index_catalog(rebuild=False)
+        self.assertNotEqual(first["inputs"], new["inputs"])
+        self.assertEqual(self.embed.call_count, 2)
+        self.assertIn("two", engine.file_chunks(engine.rel_path(self.file))[0].chunk_text)
+
+    def test_invalid_batch_and_concurrent_edits_preserve_previous_snapshot(self):
+        first = index_catalog(data_dir=self.data)
+        self.file.write_text("two")
+        self.embed.return_value = []
+        with self.assertRaises(ValueError):
+            index_catalog(data_dir=self.data)
+        self.assertEqual(engine.read_manifest(), first)
+
+        def changed(*args, **kwargs):
+            self.file.write_text("three")
+            return [[0.25] * EMBED_DIM]
+
+        self.embed.side_effect = changed
+        with self.assertRaisesRegex(RuntimeError, "inputs changed"):
+            index_catalog(data_dir=self.data)
+        self.assertEqual(engine.read_manifest(), first)
+        self.assertIn("one", engine.file_chunks(engine.rel_path(self.file))[0].chunk_text)

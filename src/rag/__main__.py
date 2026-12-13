@@ -180,7 +180,6 @@ def _open_target(target: str) -> None:
 
 def _chat() -> int:
     import importlib.util
-    import json
     import sys
 
     from src.rag.chat import format_sources, run_chat
@@ -189,14 +188,13 @@ def _chat() -> int:
     if importlib.util.find_spec("transformers") is None:
         raise SystemExit("Use the project environment:\n.venv/bin/python -m src.rag chat")
     root = Path(__file__).resolve().parents[2]
-    manifest_path = root / "rag_index" / "manifest.json"
     db_path = root / "rag_index" / "catalog.duckdb"
-    if not manifest_path.exists() or not db_path.exists():
+    if not db_path.exists():
         raise SystemExit("No index yet. Run: .venv/bin/python -m src.rag index")
-    from src.rag.engine import require_current_index
+    from src.rag.engine import read_manifest, require_current_index
 
     try:
-        require_current_index(json.loads(manifest_path.read_text(encoding="utf-8")))
+        require_current_index(read_manifest())
     except RuntimeError as exc:
         raise SystemExit(str(exc)) from None
 
@@ -218,12 +216,12 @@ def _chat() -> int:
                 return
 
     def sources() -> str:
-        return format_sources(json.loads(manifest_path.read_text(encoding="utf-8")))
+        return format_sources(read_manifest())
 
     def reindex() -> str:
         from src.rag.engine import index_catalog
 
-        manifest = index_catalog(rebuild=True)
+        manifest = index_catalog(rebuild=True, data_dir=root / read_manifest()["data_dir"])
         return f"chunk_count={manifest['chunk_count']}"
 
     color = terminal_color()

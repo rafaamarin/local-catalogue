@@ -108,3 +108,15 @@ PY
 | `.venv/bin/python -m unittest tests.test_investigate tests.test_reader tests.test_rag_{chat,chunks,cite,draft,index,view,eval}` | 169 passed, including the original 162 catalog and findings tests |
 | `.venv/bin/python -m unittest discover -s tests` | 187 run, 5 errors. The pre-change run had the same 5 errors in 180 tests. Missing notebook extras are `sqlite_vec` and `textual`. A notebook worker also reports missing `mlx`. See [diagnosis](../docs-review/DIAGNOSIS.md). |
 | `.venv/bin/python -c "import sys,src.rag.investigate,src.rag.reader;print({'torch','sentence_transformers'} & sys.modules.keys())"` | Empty set |
+
+## Improvements
+
+Same environment, v1 labels, query order within splits and warm-up as above. Each all-split invocation measures each query once and breaks it down by split. Milliseconds are per retrieval. Session, context, agent, image delivery and terminal changes also need separate behavior tests because this table scores standalone search.
+
+| Change | Split | Hit@1 | Hit@3 | Hit@5 | MRR@5 | Recall@5 | Median / p95 ms | Command |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| [Atomic index and cache](results/reliability.json) | dev | 82.50% | 87.50% | 87.50% | 0.8500 | 87.50% | 85.41 / 303.77 | `.venv/bin/python -m src.rag eval --split all --label reliability` |
+| [Atomic index and cache](results/reliability.json) | heldout | 80.00% | 95.00% | 97.50% | 0.8758 | 97.50% | 83.83 / 466.00 | `.venv/bin/python -m src.rag eval --split all --label reliability` |
+<!-- eval rows -->
+
+Rebuilt with `time .venv/bin/python -m src.rag index --data data/raw` before the reliability row. This took 1m38.536s for 459 chunks. The new index stores SHA-256 fingerprints and authoritative metadata inside the database. `.venv/bin/python -m unittest tests.test_rag_index tests.test_rag_eval tests.test_rag_cite tests.test_rag_draft` passed 96 tests including failure injection, same-length input replacement and FIFO eviction.

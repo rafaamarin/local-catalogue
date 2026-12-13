@@ -114,7 +114,7 @@ class BatteryTest(unittest.TestCase):
             meta = Path("manifest.json")
             meta.write_text(json.dumps(manifest))
             with (
-                patch.object(engine, "MANIFEST_PATH", meta),
+                patch.object(engine, "read_manifest", return_value=manifest),
                 patch.object(engine, "DB_PATH", Path("set.jsonl")),
                 patch.object(engine, "stored_chunk_count", return_value=6),
                 patch.object(engine, "retrieve", return_value=fake_hits) as search,
