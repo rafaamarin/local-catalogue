@@ -2,7 +2,7 @@
 
 ## Offline Linux CPU
 
-Executed from the branch root. The [temporary server](../scripts/smoke_writer.py) loads the cached Qwen model with local files only, seeds PyTorch, decodes greedily and binds an ephemeral loopback port. It clears the model override in its own process so the client has to discover the model. The [shared driver](../scripts/smoke.py) starts a fresh catalog process per command. The tests use the indexed NASA PDFs, a short answer budget, and a single initial candidate to exercise the missing-evidence search. No other writer or notebook is involved.
+Historical run before the citation fix. Executed from the branch root. The [temporary server](../scripts/smoke_writer.py) loads the cached Qwen model with local files only, seeds PyTorch, decodes greedily and binds an ephemeral loopback port. It clears the model override in its own process so the client has to discover the model. The [shared driver](../scripts/smoke.py) starts a fresh catalog process per command. The tests use the indexed NASA PDFs, a short answer budget, and a single initial candidate to exercise the missing-evidence search. No other writer or notebook is involved.
 
 ```bash
 export RAG_EMBED_MODEL=google/embeddinggemma-2 HF_HUB_OFFLINE=1 PYTHONHASHSEED=42 OMP_NUM_THREADS=8 MKL_NUM_THREADS=8
@@ -112,6 +112,60 @@ Search + read 6.024s · writer round trip 4.872s · process 11.843s
 Writer stopped.
 ```
 
+## Citation investigation
+
+An offline replay with the cached Qwen model at `39584f9` reproduced the input and output token counts above. The original log retained client output only. The replay exposed raw completions, so this is evidence from repeated greedy inference.
+
+| Prompt | Raw evidence and guard behavior |
+| --- | --- |
+| Draft | “Two batteries keep Hubble running during an eclipse.” No citation. The supplied passage says six large batteries. |
+| Comparison | No bracketed citation. It stopped mid-sentence at the length limit, describing the Java Sea without comparing the Bakken. |
+| First chat | No citation. The first two sentences were verbatim except for PDF wrapping. For example the text layer breaks after “province,” and “these”. Exact substring recovery missed both. |
+| Follow-up | “Those boats were trying to lure squid and other sea life with their bright lights.” An uncited paraphrase. |
+
+The model omitted all four citation tags. There was also a client bug. After normalizing whitespace for literal matches, chat recovered the two copied sentences. That changed the resumed context. The model then produced the follow-up with a trailing `[1]` after the period, which previously parsed as a citation with no sentence. The guard now associates a final inline tag with its sentence and rejects bare tags. Uncited paraphrases still fail. In the final local replay both chat turns passed and both drafts fell back. This does not establish semantic correctness. The number check scans numeric literals and cannot catch every wrong number written as a word.
+
+`.venv/bin/python -m unittest tests.test_rag_{agent,draft,cite,images}` covers the guard, including invalid references and unsupported figures. Replay the same prompts in process from the repo root with the environment above, without a server.
+
+<details>
+<summary>Offline replay command for the public NASA prompts</summary>
+
+```bash
+.venv/bin/python - <<'PY'
+from pathlib import Path
+import tempfile, torch
+from transformers import AutoTokenizer, AutoModelForCausalLM
+from src.rag import __main__ as cli
+from src.rag.session import Session
+from src.rag.options import Options
+from src.rag.draft import guard_cited, Reading
+from src.rag.engine import INSUFFICIENT
+name = "Qwen/Qwen2.5-1.5B-Instruct"
+torch.manual_seed(42)
+tok = AutoTokenizer.from_pretrained(name, local_files_only=True)
+model = AutoModelForCausalLM.from_pretrained(name, local_files_only=True, dtype=torch.float32).eval()
+@torch.inference_mode()
+def replay(system, user, limits, images):
+    messages = [{"role":"system","content":system},{"role":"user","content":user}]
+    inputs = tok(tok.apply_chat_template(messages, tokenize=False, add_generation_prompt=True),return_tensors="pt")
+    n = inputs.input_ids.shape[1]
+    out = model.generate(**inputs, do_sample=False, max_new_tokens=limits.max_tokens,pad_token_id=tok.eos_token_id)[0,n:]
+    text = tok.decode(out, skip_special_tokens=True)
+    print(n,len(out),repr(text))
+    return text
+cli.complete_chat = replay
+with tempfile.TemporaryDirectory() as tmp:
+    for i,q in enumerate(["How many batteries keep Hubble running during an eclipse?", "Compare squid fishing in the Java Sea and Bakken oil drilling at night.", "Which waters north of Surabaya are dotted with lights?", "What were those boats trying to lure with the lights?"]):
+        history = Session(Path(tmp)/"chat.db","smoke") if i>=2 else None
+        turn = cli._chat_turn(q, root=Path.cwd(), recall=history, limits=Options(k=1,evidence_chars=6000 if i==1 else 3000,max_tokens=96))
+        print("fallback", "no usable citation" in turn.text)
+for text in ("Hubble has six batteries [1].", "Hubble has six batteries. [1]", "Hubble has six batteries.", "Hubble has 8 batteries [1]."):
+    print(text, "=>", guard_cited(text, [Reading("a","p. 2","stored in six large batteries")], "en"))
+PY
+```
+
+</details>
+
 ## Apple Silicon one-shot
 
 Run `bash scripts/mac_smoke.sh` at the repository root on the Mac with uv installed, the NASA files in `data/raw/` and the local writer port free. Stop any existing writer and notebook first. The script builds temporary client and MLX environments, copies just these PDFs and indexes them separately. It starts the pinned Gemma writer on loopback, waits for the loaded model ID, runs the same timed processes plus an image question, then stops its child and removes its temporary directory. A text-only fallback fails the image check. The first run needs model downloads and may require existing Hub access. The caches persist.
@@ -124,42 +178,6 @@ UV_CACHE_DIR=/tmp/forja-uv-cache UV_TOOL_DIR=/tmp/forja-uv-tools UV_TOOL_BIN_DIR
 bash scripts/mac_smoke.sh  # Linux guard exits with status 1
 source scripts/mac_writer.env
 MACOSX_DEPLOYMENT_TARGET=26.0 UV_CACHE_DIR=/tmp/forja-uv-cache uv pip install --dry-run --python .venv/bin/python --python-platform aarch64-apple-darwin "$MLX_PACKAGE"
-.venv/bin/python - <<'PY'
-from pathlib import Path
-from io import BytesIO
-from unittest.mock import patch
-import json, os, sys
-code=Path("scripts/mac_smoke.sh").read_text().split("<<'PY'\n")[-1].split("\nPY\n")[0]
-def reply(name, loaded):
-    return BytesIO(json.dumps({"data":[{"id":name,"loaded":loaded}]}).encode())
-with (patch("urllib.request.urlopen", side_effect=[OSError(), reply("test",False), reply("other", True),reply("test",True)]) as requests,
-      patch("time.sleep"), patch("sys.argv",["-",str(os.getpid())]), patch.dict(os.environ,RAG_LLM_MODEL="test")):
-    exec(code)
-    assert requests.call_count==4
-    print("readiness passed")
-PY
 ```
 
-### Figure preflight on Linux
-
-A vague question about the Persian Gulf Moon sequence selected the contents page. The Mac smoke uses a more specific dev question about transitions between lunar phases and checks that the client actually offered the facing picture on PDF page 69 without a text fallback. These commands exercised the local index only. They cannot demonstrate that the Mac server interpreted the pixels.
-
-```bash
-.venv/bin/python - <<'PY'
-from src.rag.agent import gather
-from src.rag.draft import fit_prompt
-from src.rag.images import page_images
-from src.rag.options import Options
-from src.rag import engine
-import tempfile
-from pathlib import Path
-with tempfile.TemporaryDirectory() as tmp:
-    engine.INDEX_DIR = Path(tmp)
-    for q in ["Why do ships and cities stand out more while terrain fades in the later Persian Gulf frames?", "In the Persian Gulf Moon photographs, what changes between the full Moon and new Moon?"]:
-        events = []
-        opts = Options(k=1, evidence_chars=6000 if q.startswith("Compare") else 3000, max_tokens=96)
-        evidence = gather(q, opts, events.append)
-        selected = fit_prompt(q,evidence.readings,None,[],opts)
-        print([s.stage for s in events], [r.span for r in selected.readings], [i.page for i in page_images(evidence.anchors, 1)])
-PY
-```
+The initial broad Moon query found a contents page. The script now checks that the client offered the Persian Gulf picture on PDF page 69 and did not report a text fallback. The page choice was checked against the Linux index. A successful request still needs manual inspection to confirm the writer used the picture.

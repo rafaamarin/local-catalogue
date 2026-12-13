@@ -396,21 +396,26 @@ def _sentence_ok(sentence: str, corpus: str) -> bool:
 
 
 def guard_cited(text: str, readings: list[Reading], language: str) -> str:
-    """Check numeric claims against cited passages only. Never add an inferred citation."""
+    """Check cited figures and recover literal quotes across PDF line breaks."""
     from src.rag.engine import INSUFFICIENT
 
     sources = [re.sub(r"(?m)^\[(?:pdf|table|text|dataset)\] .*?$", "", r.text) for r in readings]
     kept = []
     notice = "Writer stopped at its length limit."
     text, stopped, _ = text.partition(notice)
+    # A final trailing citation belongs to the preceding sentence, never a new one.
+    text = re.sub(r"([.!?])[ \t]+(\[\d+\])\s*\Z", r" \2\1", text)
     for sentence in _sentences(text):
         ids = [int(tag[1:-1]) for tag in _TAG_RE.findall(sentence)]
         if ids and all(1 <= n <= len(sources) for n in ids):
-            if _sentence_ok(sentence, "\n".join(sources[n-1] for n in ids)):
+            if re.search(r"\w", _TAG_RE.sub("", sentence)) and _sentence_ok(
+                sentence, "\n".join(sources[n-1] for n in ids)
+            ):
                 kept.append(sentence)
         elif not ids:
+            quote = " ".join(sentence.rstrip(".!?").split())
             for i, source in enumerate(sources, 1):
-                if sentence.rstrip(".!?") in source and _sentence_ok(sentence, source):
+                if quote and quote in " ".join(source.split()) and _sentence_ok(sentence, source):
                     kept.append(f"{sentence} [{i}]")
                     break
     answer = " ".join(kept) or INSUFFICIENT[language]

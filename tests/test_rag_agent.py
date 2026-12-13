@@ -58,3 +58,12 @@ class AgentTest(unittest.TestCase):
         for answer in ("7 years [1].", "17 years [3].", "17 years [2].", "7 years [0]."):
             self.assertEqual(guard_cited(answer, pages, "en"), INSUFFICIENT["en"])
         self.assertEqual(guard_cited("7 years [2].", pages, "en"), "7 years [2].")
+
+    def test_verbatim_quote_may_wrap_but_paraphrases_need_citations(self):
+        pages = [Reading("a", "p. 1", "Many of these\nvessels are fishing boats.")]
+        quote = "Many of these vessels are fishing boats."
+        self.assertEqual(guard_cited(quote, pages, "en"), quote + " [1]")
+        self.assertEqual(guard_cited("These ships catch fish. [1]", pages, "en"),
+                         "These ships catch fish [1].")
+        for text in ("These ships catch fish.", "[1]", "They found 7 fish. [1]", "Fishing. [2]"):
+            self.assertEqual(guard_cited(text, pages, "en"), INSUFFICIENT["en"])
