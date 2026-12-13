@@ -1,0 +1,669 @@
+{
+  "set": "nasa_v1.jsonl",
+  "set_sha256": "0c0b49ad7463c5d640016f74f415ee5d3b276744349c3163ab41b487e591339c",
+  "model": "google/embeddinggemma-2",
+  "chunk_count": 459,
+  "split": "heldout",
+  "k": 5,
+  "depth": 5,
+  "overall": {
+    "n": 40,
+    "hit@1": 0.8,
+    "hit@3": 0.95,
+    "hit@5": 0.975,
+    "mrr": 0.8758333333333334,
+    "recall@5": 0.975,
+    "median_ms": 75.25677050216473,
+    "p95_ms": 367.4573460011743
+  },
+  "by_doc": {
+    "earth_at_night_508.pdf": {
+      "n": 20,
+      "hit@1": 0.8,
+      "hit@3": 0.95,
+      "hit@5": 1,
+      "mrr": 0.8766666666666667,
+      "recall@5": 1.0,
+      "median_ms": 76.04570200237504,
+      "p95_ms": 613.0523360006919
+    },
+    "hst_overview_fact_sheet.pdf": {
+      "n": 6,
+      "hit@1": 0.5,
+      "hit@3": 1,
+      "hit@5": 1,
+      "mrr": 0.75,
+      "recall@5": 1.0,
+      "median_ms": 73.41279700085579,
+      "p95_ms": 78.03223600058118
+    },
+    "hubblefocusgalaxies.pdf": {
+      "n": 14,
+      "hit@1": 0.9285714285714286,
+      "hit@3": 0.9285714285714286,
+      "hit@5": 0.9285714285714286,
+      "mrr": 0.9285714285714286,
+      "recall@5": 0.9285714285714286,
+      "median_ms": 79.53840250047506,
+      "p95_ms": 105.3763070012792
+    }
+  },
+  "by_type": {
+    "caption": {
+      "n": 9,
+      "hit@1": 0.7777777777777778,
+      "hit@3": 0.8888888888888888,
+      "hit@5": 1,
+      "mrr": 0.837037037037037,
+      "recall@5": 1.0,
+      "median_ms": 86.13744500325993,
+      "p95_ms": 613.0523360006919
+    },
+    "factual": {
+      "n": 8,
+      "hit@1": 0.75,
+      "hit@3": 1,
+      "hit@5": 1,
+      "mrr": 0.875,
+      "recall@5": 1.0,
+      "median_ms": 72.55023200013966,
+      "p95_ms": 81.88430500013055
+    },
+    "multi-hop": {
+      "n": 4,
+      "hit@1": 0.75,
+      "hit@3": 1,
+      "hit@5": 1,
+      "mrr": 0.875,
+      "recall@5": 1.0,
+      "median_ms": 86.7737015014427,
+      "p95_ms": 641.912945000513
+    },
+    "number": {
+      "n": 9,
+      "hit@1": 1,
+      "hit@3": 1,
+      "hit@5": 1,
+      "mrr": 1.0,
+      "recall@5": 1.0,
+      "median_ms": 77.10934500209987,
+      "p95_ms": 90.66918299868121
+    },
+    "paraphrase": {
+      "n": 10,
+      "hit@1": 0.7,
+      "hit@3": 0.9,
+      "hit@5": 0.9,
+      "mrr": 0.8,
+      "recall@5": 0.9,
+      "median_ms": 73.48413650106522,
+      "p95_ms": 147.27193100043223
+    }
+  },
+  "queries": [
+    {
+      "id": "earth-002",
+      "gold_page_ranks": [
+        1
+      ],
+      "latency_ms": 367.4573460011743,
+      "chunk_ids": [
+        "fe387b386d39e05a3ddb",
+        "2ec9bcdb2f7b32be5408",
+        "f4efa5f010519804bf57",
+        "fd9e108997fcea5948b9",
+        "f039235d95c1fd6e9d50"
+      ]
+    },
+    {
+      "id": "earth-003",
+      "gold_page_ranks": [
+        3
+      ],
+      "latency_ms": 613.0523360006919,
+      "chunk_ids": [
+        "e0a5b0d9e6661282bab9",
+        "6874e70c6ec5229952ff",
+        "66c386a7c9a897e58db7",
+        "be1c34f5c84305121c5a",
+        "26476963cc77a7e486a5"
+      ]
+    },
+    {
+      "id": "earth-004",
+      "gold_page_ranks": [
+        2,
+        1
+      ],
+      "latency_ms": 641.912945000513,
+      "chunk_ids": [
+        "387fcb923c81102673aa",
+        "b3582bd3118ff189be43",
+        "2630a29d52dabb6f47bd",
+        "d9d55a41463961a86102",
+        "a199072f2c00af04b88c"
+      ]
+    },
+    {
+      "id": "earth-008",
+      "gold_page_ranks": [
+        1
+      ],
+      "latency_ms": 91.06593199976487,
+      "chunk_ids": [
+        "12d82cb01fa69ec4e65e",
+        "0c38d45ba80bd48487a7",
+        "596c0e33d71375b8bffe",
+        "7d57ea7deb00b1af3191",
+        "80ab7d5767eeac82af99"
+      ]
+    },
+    {
+      "id": "earth-009",
+      "gold_page_ranks": [
+        1
+      ],
+      "latency_ms": 71.27194499844336,
+      "chunk_ids": [
+        "feea82c62b771afd7516",
+        "c34865c1c74e9bf91cdf",
+        "2cb968e9e4cb7ee6b4b1",
+        "e4faeebe39e925f224b2",
+        "6027215140bdfa358404"
+      ]
+    },
+    {
+      "id": "earth-010",
+      "gold_page_ranks": [
+        1
+      ],
+      "latency_ms": 69.02088100105175,
+      "chunk_ids": [
+        "80fdd1a88080e8a3e464",
+        "98059940b76210ff5154",
+        "0b8ef3c02a344e76e97c",
+        "62cef95e12e75164618d",
+        "80ab7d5767eeac82af99"
+      ]
+    },
+    {
+      "id": "earth-011",
+      "gold_page_ranks": [
+        1
+      ],
+      "latency_ms": 74.37086899881251,
+      "chunk_ids": [
+        "5bc3d296e326fbafd333",
+        "e78047a9c893187ba141",
+        "2f606858c76cec04adcd",
+        "98059940b76210ff5154",
+        "13a2ca0e151493b7c619"
+      ]
+    },
+    {
+      "id": "earth-013",
+      "gold_page_ranks": [
+        1
+      ],
+      "latency_ms": 74.9820590026502,
+      "chunk_ids": [
+        "8e248ddb341d3a08702c",
+        "36050d15b974447e075d",
+        "a205651df507fd102f60",
+        "47647cdb320e2cd53864",
+        "09141fd6807c6477a707"
+      ]
+    },
+    {
+      "id": "earth-017",
+      "gold_page_ranks": [
+        2
+      ],
+      "latency_ms": 78.65259399841307,
+      "chunk_ids": [
+        "4b497a6272be1d99ce0d",
+        "decf1c3049f03d28976b",
+        "a58c4331685e866d8bde",
+        "9610696b2fd3caade636",
+        "f7762d5f7c539365da94"
+      ]
+    },
+    {
+      "id": "earth-024",
+      "gold_page_ranks": [
+        1
+      ],
+      "latency_ms": 78.86671899905195,
+      "chunk_ids": [
+        "4471b82eddb12ad93bfb",
+        "38322355fca245f832b1",
+        "b8a6a33f8b9532a7b6f4",
+        "6d2e09aef8de5ed6f389",
+        "d9845f51089a7e09c505"
+      ]
+    },
+    {
+      "id": "earth-025",
+      "gold_page_ranks": [
+        1
+      ],
+      "latency_ms": 68.70764999985113,
+      "chunk_ids": [
+        "9f581e4943b7b6c223a2",
+        "23dbc263089afc922bdd",
+        "3c858c6deb99cfbc15d2",
+        "ed3631c1c5fb280d7b91",
+        "b8a6a33f8b9532a7b6f4"
+      ]
+    },
+    {
+      "id": "earth-029",
+      "gold_page_ranks": [
+        1
+      ],
+      "latency_ms": 147.27193100043223,
+      "chunk_ids": [
+        "e2aaea0719dfd805909e",
+        "fe43be09a87ea74860a4",
+        "4aa0bf85bf4f2da9ce2e",
+        "af9295849f81a71dc3c3",
+        "6b957bbe0aa2b241adda"
+      ]
+    },
+    {
+      "id": "earth-031",
+      "gold_page_ranks": [
+        1
+      ],
+      "latency_ms": 77.10934500209987,
+      "chunk_ids": [
+        "bc5ecdfcffefc1a90ad2",
+        "b684225f3c27fc262cd1",
+        "06a02269ffac8a499650",
+        "ae60effb18503d99b612",
+        "19d5279f314524d93d2d"
+      ]
+    },
+    {
+      "id": "earth-032",
+      "gold_page_ranks": [
+        5
+      ],
+      "latency_ms": 88.56519999972079,
+      "chunk_ids": [
+        "2cb968e9e4cb7ee6b4b1",
+        "80599c13a41207e38ec7",
+        "a58c4331685e866d8bde",
+        "d47624617aa18d326fca",
+        "26921e3b6deff9321662"
+      ]
+    },
+    {
+      "id": "earth-033",
+      "gold_page_ranks": [
+        1
+      ],
+      "latency_ms": 72.28570000006584,
+      "chunk_ids": [
+        "7d7429d319e1e1d96af1",
+        "ad96b057565ba263b81c",
+        "0c704391ce75ef9bdc77",
+        "ae60effb18503d99b612",
+        "ccc6639b9b8b4c2cc188"
+      ]
+    },
+    {
+      "id": "earth-034",
+      "gold_page_ranks": [
+        1
+      ],
+      "latency_ms": 72.79166199805331,
+      "chunk_ids": [
+        "577723f2feb7a3ee9d86",
+        "182a4e3eb84ae77cf54d",
+        "2a93225a3036ac4414de",
+        "ff4cca5410e1d108601e",
+        "e4faeebe39e925f224b2"
+      ]
+    },
+    {
+      "id": "earth-036",
+      "gold_page_ranks": [
+        1
+      ],
+      "latency_ms": 70.89077099954011,
+      "chunk_ids": [
+        "499d835f4e3f363609ff",
+        "ed3631c1c5fb280d7b91",
+        "e509c5a4adbce61aeae4",
+        "a205651df507fd102f60",
+        "23dbc263089afc922bdd"
+      ]
+    },
+    {
+      "id": "earth-037",
+      "gold_page_ranks": [
+        1
+      ],
+      "latency_ms": 68.68894600120257,
+      "chunk_ids": [
+        "507c53117f442d5f1dc0",
+        "57d74af805949e40383d",
+        "9ef098d4844a4316d74d",
+        "b49b179ffacfa0f3205b",
+        "faeca404c4f046e431da"
+      ]
+    },
+    {
+      "id": "earth-038",
+      "gold_page_ranks": [
+        3,
+        1
+      ],
+      "latency_ms": 69.61592700099573,
+      "chunk_ids": [
+        "658a44e6721f83c3a220",
+        "fea48c148cc4a9d6e32f",
+        "d52fca7d5d2b2b6bb0c9",
+        "d9845f51089a7e09c505",
+        "3c858c6deb99cfbc15d2"
+      ]
+    },
+    {
+      "id": "earth-039",
+      "gold_page_ranks": [
+        2,
+        3
+      ],
+      "latency_ms": 81.20928600328625,
+      "chunk_ids": [
+        "6b957bbe0aa2b241adda",
+        "e97ae0c9cb354f8f8fdf",
+        "813b8fc8fdd58594c685",
+        "352ebfbf341e94f61710",
+        "003b0a4a56b60503a8e7"
+      ]
+    },
+    {
+      "id": "gal-002",
+      "gold_page_ranks": [
+        1
+      ],
+      "latency_ms": 81.88430500013055,
+      "chunk_ids": [
+        "7fc7ca9f70fb9b0a085d",
+        "7ce31f336da4a67e92d0",
+        "d05d7ed505bac19cc33f",
+        "39b2fc410db358e77eb2",
+        "0b97ecad06aa81d2d0c9"
+      ]
+    },
+    {
+      "id": "gal-005",
+      "gold_page_ranks": [
+        1
+      ],
+      "latency_ms": 86.13744500325993,
+      "chunk_ids": [
+        "0b97ecad06aa81d2d0c9",
+        "f92e11efd57492d9fd45",
+        "8e248ddb341d3a08702c",
+        "30186634ab90c32815fc",
+        "39b2fc410db358e77eb2"
+      ]
+    },
+    {
+      "id": "gal-006",
+      "gold_page_ranks": [
+        1
+      ],
+      "latency_ms": 70.57716800045455,
+      "chunk_ids": [
+        "d3f7159c101fffde6f96",
+        "64ad5b8120c0cefbde8c",
+        "950526356623e7fc6762",
+        "cf4dd849efad4a8337ab",
+        "b5bf85c3d489745df0ce"
+      ]
+    },
+    {
+      "id": "gal-009",
+      "gold_page_ranks": [
+        1
+      ],
+      "latency_ms": 65.85540599917294,
+      "chunk_ids": [
+        "741a7e9eec24576ab85b",
+        "05cf6b9dddf39a230930",
+        "6c86a048975e6684e0a3",
+        "db9d3863fa1376666ced",
+        "b5bf85c3d489745df0ce"
+      ]
+    },
+    {
+      "id": "gal-011",
+      "gold_page_ranks": [
+        1
+      ],
+      "latency_ms": 73.06745900132228,
+      "chunk_ids": [
+        "d06e15e0744e01046ced",
+        "14437be927746766b8d0",
+        "7ce31f336da4a67e92d0",
+        "05cf6b9dddf39a230930",
+        "4d3b66d157a9cc48a43a"
+      ]
+    },
+    {
+      "id": "gal-013",
+      "gold_page_ranks": [
+        1
+      ],
+      "latency_ms": 72.81476400021347,
+      "chunk_ids": [
+        "60f75059b2d9af72fe4b",
+        "f4f9d9f7cffb77403af3",
+        "e303dfa33b128aa27f49",
+        "3f3510fada844e88c494",
+        "950526356623e7fc6762"
+      ]
+    },
+    {
+      "id": "gal-015",
+      "gold_page_ranks": [
+        1
+      ],
+      "latency_ms": 71.04085799801396,
+      "chunk_ids": [
+        "d8fcdcb963dc9ecf3f38",
+        "64365e25e6a758e0ad14",
+        "80e5c65049a5d71d123a",
+        "deb103156124f479036a",
+        "39b2fc410db358e77eb2"
+      ]
+    },
+    {
+      "id": "gal-016",
+      "gold_page_ranks": [
+        1
+      ],
+      "latency_ms": 86.60485899963533,
+      "chunk_ids": [
+        "80e5c65049a5d71d123a",
+        "64365e25e6a758e0ad14",
+        "0b99e4864803433f9cc9",
+        "741a7e9eec24576ab85b",
+        "b5bf85c3d489745df0ce"
+      ]
+    },
+    {
+      "id": "gal-017",
+      "gold_page_ranks": [
+        1
+      ],
+      "latency_ms": 88.13017400098033,
+      "chunk_ids": [
+        "201af7f1ff4a3a6186b2",
+        "fa4a36cd4af14f47cb7c",
+        "f039235d95c1fd6e9d50",
+        "a58c4331685e866d8bde",
+        "7eaaa944c3a671b920d8"
+      ]
+    },
+    {
+      "id": "gal-021",
+      "gold_page_ranks": [
+        3,
+        1
+      ],
+      "latency_ms": 92.33811699959915,
+      "chunk_ids": [
+        "a9aeff3155a83b893ea9",
+        "8710379b37937c28ef84",
+        "a264f8c73ff91c81bc21",
+        "3c3c77a3b3bda8443c27",
+        "a6fed7703752aee180dc"
+      ]
+    },
+    {
+      "id": "gal-024",
+      "gold_page_ranks": [
+        null
+      ],
+      "latency_ms": 77.19250000081956,
+      "chunk_ids": [
+        "e74862912b77e787a70d",
+        "182a4e3eb84ae77cf54d",
+        "dc70081faa294f86b116",
+        "639128ba615e7d0e6d22",
+        "562c8063db6107d64e1f"
+      ]
+    },
+    {
+      "id": "gal-026",
+      "gold_page_ranks": [
+        1
+      ],
+      "latency_ms": 75.53148200167925,
+      "chunk_ids": [
+        "ca843a1428c7059351d0",
+        "05cf6b9dddf39a230930",
+        "30186634ab90c32815fc",
+        "256c0aeccd00f01c4f6f",
+        "e53e8ef4ec0bebcac46c"
+      ]
+    },
+    {
+      "id": "gal-027",
+      "gold_page_ranks": [
+        1
+      ],
+      "latency_ms": 90.66918299868121,
+      "chunk_ids": [
+        "cf5437a0aa159aed0209",
+        "b204c5dfb6cf618342ec",
+        "ca843a1428c7059351d0",
+        "6eb6c01ad7d2853de21a",
+        "0b99e4864803433f9cc9"
+      ]
+    },
+    {
+      "id": "gal-028",
+      "gold_page_ranks": [
+        1
+      ],
+      "latency_ms": 105.3763070012792,
+      "chunk_ids": [
+        "256c0aeccd00f01c4f6f",
+        "e53e8ef4ec0bebcac46c",
+        "6eb6c01ad7d2853de21a",
+        "0513e2353e180e56c439",
+        "a34ba9c6f95b2567633e"
+      ]
+    },
+    {
+      "id": "hst-001",
+      "gold_page_ranks": [
+        1
+      ],
+      "latency_ms": 78.03223600058118,
+      "chunk_ids": [
+        "7a64c13df5b66c721897",
+        "80469c43b6a40e27b64c",
+        "6a10f26dd6b029f46568",
+        "d67dd76079e9e879ff5e",
+        "070e3d011d571ca9b3bd"
+      ]
+    },
+    {
+      "id": "hst-002",
+      "gold_page_ranks": [
+        1
+      ],
+      "latency_ms": 71.34362899887492,
+      "chunk_ids": [
+        "7a64c13df5b66c721897",
+        "b8c1b4549143fcb3b181",
+        "ce5ea01d39b29e506869",
+        "cc527e7588eeda3ed496",
+        "154740893c1be9517ebc"
+      ]
+    },
+    {
+      "id": "hst-003",
+      "gold_page_ranks": [
+        2
+      ],
+      "latency_ms": 72.92478000090341,
+      "chunk_ids": [
+        "ce5ea01d39b29e506869",
+        "d67dd76079e9e879ff5e",
+        "6eb6c01ad7d2853de21a",
+        "80469c43b6a40e27b64c",
+        "30186634ab90c32815fc"
+      ]
+    },
+    {
+      "id": "hst-004",
+      "gold_page_ranks": [
+        1
+      ],
+      "latency_ms": 74.51268799923128,
+      "chunk_ids": [
+        "d67dd76079e9e879ff5e",
+        "7a64c13df5b66c721897",
+        "05cf6b9dddf39a230930",
+        "ce5ea01d39b29e506869",
+        "2dd892b13234bd550b1c"
+      ]
+    },
+    {
+      "id": "hst-005",
+      "gold_page_ranks": [
+        2
+      ],
+      "latency_ms": 73.90081400080817,
+      "chunk_ids": [
+        "2dd892b13234bd550b1c",
+        "d67dd76079e9e879ff5e",
+        "dc70081faa294f86b116",
+        "61215b4304b0a9cf2bc6",
+        "6a10f26dd6b029f46568"
+      ]
+    },
+    {
+      "id": "hst-006",
+      "gold_page_ranks": [
+        2
+      ],
+      "latency_ms": 69.01039299918921,
+      "chunk_ids": [
+        "30186634ab90c32815fc",
+        "7a64c13df5b66c721897",
+        "d67dd76079e9e879ff5e",
+        "80469c43b6a40e27b64c",
+        "ce5ea01d39b29e506869"
+      ]
+    }
+  ]
+}
