@@ -61,9 +61,10 @@ def smoke(images: bool = False) -> None:
     if seed not in resumed:
         raise SystemExit("Session did not resume.")
     if images:
-        figure = run("draft", "What does the Persian Gulf Moon sequence show?", "--images", "1")
-        if "Image ·" not in figure or "text only" in figure:
-            raise SystemExit("No image accepted.")
+        figure = run("draft", "In the Persian Gulf Moon photographs, what changes between "
+                     "the full Moon and new Moon?", "--images", "1")
+        if "Image · p. 69" not in figure or "text only" in figure:
+            raise SystemExit("Expected the Persian Gulf picture on PDF page 69 to be accepted.")
 
 
 if __name__ == "__main__":

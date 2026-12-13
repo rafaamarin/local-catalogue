@@ -139,3 +139,27 @@ with (patch("urllib.request.urlopen", side_effect=[OSError(), reply("test",False
     print("readiness passed")
 PY
 ```
+
+### Figure preflight on Linux
+
+A vague question about the Persian Gulf Moon sequence selected the contents page. The Mac smoke uses a more specific dev question about transitions between lunar phases and checks that the client actually offered the facing picture on PDF page 69 without a text fallback. These commands exercised the local index only. They cannot demonstrate that the Mac server interpreted the pixels.
+
+```bash
+.venv/bin/python - <<'PY'
+from src.rag.agent import gather
+from src.rag.draft import fit_prompt
+from src.rag.images import page_images
+from src.rag.options import Options
+from src.rag import engine
+import tempfile
+from pathlib import Path
+with tempfile.TemporaryDirectory() as tmp:
+    engine.INDEX_DIR = Path(tmp)
+    for q in ["Why do ships and cities stand out more while terrain fades in the later Persian Gulf frames?", "In the Persian Gulf Moon photographs, what changes between the full Moon and new Moon?"]:
+        events = []
+        opts = Options(k=1, evidence_chars=6000 if q.startswith("Compare") else 3000, max_tokens=96)
+        evidence = gather(q, opts, events.append)
+        selected = fit_prompt(q,evidence.readings,None,[],opts)
+        print([s.stage for s in events], [r.span for r in selected.readings], [i.page for i in page_images(evidence.anchors, 1)])
+PY
+```
