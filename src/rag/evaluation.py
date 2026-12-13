@@ -131,6 +131,11 @@ def metrics(rows: list[Observation], k: int) -> dict:
         for row in answerable if not row.abstained
     ) / n if n else None
 
+    result[f"all_pages@{k}"] = sum(
+        all(rank is not None and rank <= k for rank in row.ranks)
+        for row in answerable if not row.abstained
+    ) / n if n else None
+
     rejected = sum(row.abstained for row in rows)
     false = sum(row.abstained for row in answerable)
     correct = rejected - false

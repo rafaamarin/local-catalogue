@@ -56,12 +56,14 @@ class ScoringTest(unittest.TestCase):
         self.assertEqual(result["hit@5"], 3/4)
         self.assertAlmostEqual(result["mrr"], (1 + 1/3 + 1/5) / 4)
         self.assertEqual(result["recall@5"], 0.5)
+        self.assertEqual(result["all_pages@5"], 1/4)
         self.assertEqual(result["median_ms"], 3)
         self.assertEqual(result["p95_ms"], 12)
         narrow = metrics(rows, 2)
         self.assertEqual(narrow["hit@2"], 1/4)
         self.assertEqual(narrow["hit@5"], 3/4)
         self.assertEqual(narrow["recall@2"], 1/8)
+        self.assertEqual(narrow["all_pages@2"], 0)
         self.assertEqual(narrow["mrr"], 1/4)
 
 
@@ -146,7 +148,7 @@ class AbstentionTest(unittest.TestCase):
             Observation(self.missing, (), 1, ("wrong",)),
         ]
         result = metrics(rows, 5)
-        for key in ("hit@1", "hit@3", "hit@5", "mrr", "recall@5",
+        for key in ("hit@1", "hit@3", "hit@5", "mrr", "recall@5", "all_pages@5",
                     "abstention_precision", "false_abstain_rate"):
             self.assertEqual(result[key], 0.5, key)
         self.assertEqual(result["abstention_recall"], 1/3)
@@ -155,6 +157,7 @@ class AbstentionTest(unittest.TestCase):
     def test_undefined_denominators_are_null(self):
         unknown = metrics([Observation(self.missing, (), 1, (), True)], 5)
         self.assertIsNone(unknown["mrr"])
+        self.assertIsNone(unknown["all_pages@5"])
         self.assertIsNone(unknown["false_abstain_rate"])
         self.assertEqual(unknown["abstention_f1"], 1)
         known = metrics([Observation(CASE, (1, 2), 1, ())], 5)
