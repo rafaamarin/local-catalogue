@@ -19,6 +19,8 @@ from pathlib import Path
 
 import duckdb
 
+from src.rag.ranking import BM25, fuse
+
 ROOT = Path(__file__).resolve().parents[2]
 DATA_DIR = ROOT / "data"
 INDEX_DIR = ROOT / "rag_index"
@@ -207,7 +209,7 @@ def chunk_table(df: pd.DataFrame, source: str, modality: str) -> list[Chunk]:
 
 def chunk_pdf(path: Path, source: str) -> tuple[list[Chunk], list[dict[str, object]]]:
     import pymupdf
-    from src.rag.chunks import split_page
+    from src.rag.chunks import layout_chunks
 
     empty_pages: list[dict[str, object]] = []
     chunks: list[Chunk] = []
@@ -225,7 +227,7 @@ def chunk_pdf(path: Path, source: str) -> tuple[list[Chunk], list[dict[str, obje
                     }
                 )
                 continue
-            for locator, piece in split_page(text, page_number):
+            for locator, piece in layout_chunks(page.get_text("blocks"), page_number):
                 chunks.append(make_chunk(source, "pdf", locator, piece))
             for contact_index, window in enumerate(windows_around(text, EMAIL_RE)):
                 locator = f"page:{page_number}:contact:{contact_index}"
@@ -685,6 +687,7 @@ def index_catalog(rebuild: bool = True, data_dir: Path | None = None) -> dict[st
         require_current_index(manifest)
         data_dir = data_dir or ROOT / manifest.get("data_dir", "data")
         if (manifest["chunk_count"] == stored_chunk_count() > 0
+                and manifest.get("layout") == "blocks"
                 and manifest.get("inputs") == input_fingerprints(data_dir)):
             return manifest
     data_dir = data_dir or DATA_DIR
@@ -714,6 +717,7 @@ def index_catalog(rebuild: bool = True, data_dir: Path | None = None) -> dict[st
         "empty_pdf_pages": empty_pages,
         "data_dir": rel_path(data_dir),
         "inputs": inputs,
+        "layout": "blocks",
     }
     DB_PATH.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=DB_PATH.parent) as tmp:
@@ -844,7 +848,7 @@ def semantic_hits(con: duckdb.DuckDBPyConnection, vector: list[float], limit: in
         SELECT chunk_id, source_path, modality, locator, chunk_text,
                array_cosine_similarity(embedding, ?::FLOAT[{EMBED_DIM}]) AS similarity
         FROM chunks
-        ORDER BY similarity DESC
+        ORDER BY similarity DESC, chunk_id
         LIMIT ?
         """,
         [vector, limit],
@@ -873,7 +877,7 @@ def lexical_hits(
                array_cosine_similarity(embedding, ?::FLOAT[{EMBED_DIM}]) AS similarity
         FROM chunks
         WHERE {where}
-        ORDER BY similarity DESC
+        ORDER BY similarity DESC, chunk_id
         LIMIT ?
         """,
         params,
@@ -891,48 +895,52 @@ def name_phrases(question: str) -> list[str]:
     return found[:2]
 
 
-def _contains_all(hit: Hit, needles: list[str]) -> bool:
-    lowered = hit.chunk_text.lower()
-    return all(needle.lower() in lowered for needle in needles)
+_LEXICON: tuple[tuple[Path, int, int], BM25] | None = None
+
+
+def _lexicon(con: duckdb.DuckDBPyConnection) -> BM25:
+    global _LEXICON
+    stat = DB_PATH.stat()
+    key = (DB_PATH, stat.st_ino, stat.st_mtime_ns)
+    if _LEXICON is None or _LEXICON[0] != key:
+        rows = con.execute("SELECT chunk_id, chunk_text FROM chunks").fetchall()
+        _LEXICON = key, BM25.build(rows)
+    return _LEXICON[1]
 
 
 def retrieve(question: str, k: int = 8) -> list[Hit]:
     if not DB_PATH.exists():
         raise FileNotFoundError("No index yet. Run: python -m src.rag index")
     k = max(1, k)
-    required, wants_email = query_needles(question)
-    phrases = [] if required else name_phrases(question)
-    con = connect(read_only=True)
-    try:
+    depth = max(k, 40)
+    with connect(read_only=True) as con:
         require_current_index(read_manifest(con))
         vector = cached_query_vector(question)
-        # ponytail: lexical pass is contains() over the chunk table, not FTS.
-        # Upgrade path: a DuckDB FTS index if exact-id questions get slow.
-        semantic = semantic_hits(con, vector, max(k, 24))
-        lexical = lexical_hits(con, vector, required, wants_email, 12)
-        phrase_hits = (
-            lexical_hits(con, vector, [phrases[0]], False, 8) if phrases else []
-        )
-    finally:
-        con.close()
-    merged: dict[str, Hit] = {}
-    for hit in semantic + lexical + phrase_hits:
-        current = merged.get(hit.chunk_id)
-        if current is None or hit.similarity > current.similarity:
-            merged[hit.chunk_id] = hit
-    ranked = sorted(merged.values(), key=lambda hit: hit.similarity, reverse=True)
-    pinned: list[Hit] = []
-    if required:
-        pinned.extend(hit for hit in ranked if _contains_all(hit, required))
-    elif wants_email:
-        pinned.extend(hit for hit in ranked if "@" in hit.chunk_text)
-        pinned = pinned[:6]
+        dense = semantic_hits(con, vector, depth)
+        lexical_ids = _lexicon(con).search(question, depth)
+        rows = con.execute(
+            f"""SELECT chunk_id, source_path, modality, locator, chunk_text,
+                       array_cosine_similarity(embedding, ?::FLOAT[{EMBED_DIM}])
+                FROM chunks WHERE chunk_id IN (SELECT unnest(?))""",
+            [vector, lexical_ids],
+        ).fetchall()
+        matches = {hit.chunk_id: hit for hit in hits_from_rows(rows)}
+        # Retain exact identifiers, paths and addresses even when punctuation
+        # separates their terms in the lexical index.
+        required, wants_email = query_needles(question)
+        exact = lexical_hits(con, vector, required, wants_email, k)
+        ordered = {hit.chunk_id: hit for hit in exact}
+        ordered.update((key, matches[key]) for key in lexical_ids)
+    candidates = fuse(dense, list(ordered.values()), max(k, 3))
+    # Break close rank ties with complete names, preserving the rest of the order.
+    phrases = [phrase.casefold() for phrase in name_phrases(question)]
     if phrases:
-        pinned.extend(hit for hit in ranked if phrases[0] in hit.chunk_text)
-    chosen: dict[str, Hit] = {}
-    for hit in pinned + ranked[:k]:
-        chosen.setdefault(hit.chunk_id, hit)
-    return sorted(chosen.values(), key=lambda hit: hit.similarity, reverse=True)
+        def matched(hit: Hit) -> int:
+            body = " ".join(hit.chunk_text.casefold().split())
+            return sum(phrase in body for phrase in phrases)
+
+        candidates[:3] = sorted(candidates[:3], key=matched, reverse=True)
+    return candidates[:k]
 
 
 def supporting_hits(question: str, hits: list[Hit]) -> list[Hit]:

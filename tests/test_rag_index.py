@@ -81,6 +81,7 @@ class StaleIndexTest(unittest.TestCase):
                     "embedding_dim": dim,
                     "chunk_count": 1,
                     "inputs": {},
+                    "layout": "blocks",
                 }
             ),
             encoding="utf-8",

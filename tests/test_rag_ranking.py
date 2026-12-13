@@ -1,0 +1,34 @@
+import unittest
+
+from src.rag.chunks import layout_chunks
+from src.rag.engine import Hit
+from src.rag.ranking import BM25, fuse
+
+
+def hit(key, source, locator):
+    return Hit(key, source, "pdf", locator, "a passage", 0.4)
+
+
+class RankingTest(unittest.TestCase):
+    def test_lexical_evidence_excludes_the_catalog_header(self):
+        index = BM25.build([("x", "nebula.pdf\nordinary stars"),
+                            ("y", "other.pdf\nNebula and galaxies")])
+        self.assertEqual(index.search("nebula galaxy", 10), ["y"])
+        self.assertEqual(index.search("absent", 10), [])
+
+    def test_corroboration_at_page_level_and_no_duplicate_vote(self):
+        a = hit("a", "a.pdf", "p. 1")
+        b = hit("b", "a.pdf", "p. 1 c1")
+        c = hit("c", "b.pdf", "p. 1")
+        d = hit("d", "c.pdf", "p. 2")
+        self.assertEqual(fuse([d, a, b], [c, b], 3), [b, d, c])
+        self.assertEqual(fuse([a, b, c], [], 2), [a, c])
+
+    def test_layout_keeps_a_paragraph_and_caption_separate(self):
+        blocks = [(0, 0, 0, 0, t) for t in
+                  ("7", "Intro", "First. " * 30, "A cap\xad\ntion. " * 20, "Credit: Artist")]
+        parts = layout_chunks(blocks, 7)
+        self.assertIn("First.", parts[0][1])
+        self.assertEqual(parts[1][0], "p. 7 caption")
+        self.assertIn("A caption.", parts[1][1])
+        self.assertIn("Artist", parts[-1][1])

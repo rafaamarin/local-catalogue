@@ -117,6 +117,16 @@ Same environment, v1 labels, query order within splits and warm-up as above. Eac
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
 | [Atomic index and cache](results/reliability.json) | dev | 82.50% | 87.50% | 87.50% | 0.8500 | 87.50% | 85.41 / 303.77 | `.venv/bin/python -m src.rag eval --split all --label reliability` |
 | [Atomic index and cache](results/reliability.json) | heldout | 80.00% | 95.00% | 97.50% | 0.8758 | 97.50% | 83.83 / 466.00 | `.venv/bin/python -m src.rag eval --split all --label reliability` |
+| [Hybrid, layout and names](results/retrieval-dev.json) | dev | 95.00% | 100.00% | 100.00% | 0.9750 | 100.00% | 77.21 / 121.99 | `.venv/bin/python -m src.rag eval --split dev --label retrieval-dev` |
+| [Hybrid, layout and names](results/retrieval-heldout.json) | heldout | 95.00% | 100.00% | 100.00% | 0.9708 | 98.75% | 76.56 / 85.68 | `.venv/bin/python -m src.rag eval --split heldout --label retrieval-heldout` |
 <!-- eval rows -->
 
 Rebuilt with `time .venv/bin/python -m src.rag index --data data/raw` before the reliability row. This took 1m38.536s for 459 chunks. The new index stores SHA-256 fingerprints and authoritative metadata inside the database. `.venv/bin/python -m unittest tests.test_rag_index tests.test_rag_eval tests.test_rag_cite tests.test_rag_draft` passed 96 tests including failure injection, same-length input replacement and FIFO eviction.
+
+### Retrieval selection on dev only
+
+Equal-weight reciprocal rank fusion (offset 5, at least 40 candidates per list) gives a page one vote per list. The best chunk represents that page. Among the first three candidates prefer whole names from the question. Scores displayed as cosine remain cosines. Parameters can be inspected with `cat -n src/rag/ranking.py` and `cat -n src/rag/engine.py`.
+
+- The original index with fusion gave [92.50% hit@1, 97.50% hit@3, 100% hit@5 and 0.9550 MRR](results/hybrid-dev.json). Rebuilding with block and caption boundaries raised [hit@3 to 100% and MRR to 0.9625](results/layout-dev.json). Exploratory commands were `PYTHONPATH=. .venv/bin/python /tmp/compare_rank.py hybrid` and `PYTHONPATH=. .venv/bin/python /tmp/compare_rank.py layout`. These temporary drivers called `run_eval` against each index before adding the whole-name preference. The JSON files retain the rankings.
+- A CPU trial of `cross-encoder/ms-marco-MiniLM-L-6-v2` reordered the first five layout candidates before the name preference. Dev hit@1 fell from 37/40 to 36/40 and MRR from 0.9625 to 0.9500. The added median/p95 time was 41.64/68.07 ms. The transient experiment `PYTHONPATH=. .venv/bin/python /tmp/layout_cross_dev.py` used cached dev embeddings and the passage body alone. Rejected the reranker. No runtime dependency.
+- Rebuilt with `time .venv/bin/python -m src.rag index --data data/raw` in 1m9.570s for 646 chunks. The final retrieval rows above are the only selected retrieval configuration. Subsequent steps leave independent ranking fixed.

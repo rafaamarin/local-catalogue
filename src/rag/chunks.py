@@ -161,6 +161,37 @@ def split_page(text: str, page_number: int) -> list[tuple[str, str]]:
     return _unique_locators(chunks)
 
 
+def layout_chunks(blocks: list[tuple], page_number: int) -> list[tuple[str, str]]:
+    """Keep coherent PDF paragraphs, including captions before credit lines.
+
+    Line-oriented PDFs fall back to the heading/table splitter. Join soft
+    wraps and ignore isolated folios before deciding which strategy to use.
+    """
+    lines = [b[4].replace("\x00", " ").strip() for b in blocks if b[4].strip()]
+    if lines and lines[0] == str(page_number):
+        lines.pop(0)
+
+    def clean(text: str) -> str:
+        return re.sub(r"\u00ad\s*", "", text)
+
+    if not lines or sum(len(t) >= 120 for t in lines) < len(lines) / 5:
+        return split_page(clean("\n".join(lines)), page_number)
+    chunks = []
+    pending = []
+    for i, line in enumerate(lines):
+        if len(line) < 100:
+            pending.append(line)
+            continue
+        caption = i + 1 < len(lines) and lines[i + 1].casefold().startswith("credit")
+        text = clean("\n".join([*pending, line]))
+        pending.clear()
+        for part in split_text(text, PDF_CHARS, PDF_OVERLAP):
+            chunks.append((_locator(page_number, None, " caption" if caption else ""), part))
+    if pending:
+        chunks.append((_locator(page_number, None), clean("\n".join(pending))))
+    return _unique_locators(chunks)
+
+
 def render_cell(value: object, limit: int) -> str | None:
     try:
         if pd.isna(value):
