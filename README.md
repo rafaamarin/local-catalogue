@@ -4,7 +4,7 @@
 
 A local catalog you ask from the terminal. Your files stay on your machine. Search finds the passages that match a question. A local language model then writes a short cited paragraph from those pages.
 
-This repository is the skeleton: the indexer, the search index, and the chat loop. You bring the documents and you start the writer server. The recommended embedding model is `google/embeddinggemma-2`. The recommended writer is MedGemma 2, `google/medgemma-2-E4B-it`.
+Bring your documents and run a local writer. The recommended embedding model is `google/embeddinggemma-2`. The Mac writer defaults to `mlx-community/gemma-4-12B-it-4bit` via `mlx-vlm`.
 
 Licensed under the MIT License. See [LICENSE](LICENSE).
 
@@ -40,11 +40,11 @@ Traces list the ranked hits with path, page, and cosine score so you can open th
 | --- | --- |
 | `RAG_EMBED_MODEL` | Text embedding id. Recommended: `google/embeddinggemma-2`. |
 | `RAG_LLM_URL` | Completion URL. Default `http://127.0.0.1:8080/v1/chat/completions`. |
-| `RAG_LLM_MODEL` | The `model` field. The same string the server was started with. Recommended: `google/medgemma-2-E4B-it`. |
+| `RAG_LLM_MODEL` | The `model` field. The same string the server was started with. The Mac profile selects `mlx-community/gemma-4-12B-it-4bit`. |
 
 `ask` quotes retrieved text and does not call the writer. `draft` and `chat` normally send one completion request per supported question. You start the server. `python -m src.rag serve` does not start one.
 
-When `RAG_LLM_MODEL` is unset, the client reads `GET /v1/models`. One id marked loaded wins. If none are marked loaded and the list has one id, that id is sent. An empty list tells you to set `RAG_LLM_MODEL`. Otherwise the client raises and does not POST. Each writer request is one system message, one user message, a configurable output limit of 1,500 tokens by default (`max_tokens`), and `chat_template_kwargs.enable_thinking` false so MedGemma 2 does not burn the budget on hidden reasoning.
+When `RAG_LLM_MODEL` is unset, the client reads `GET /v1/models`. One id marked loaded wins. If none are marked loaded and the list has one id, that id is sent. An empty list tells you to set `RAG_LLM_MODEL`. Otherwise the client raises and does not POST. Each writer request is one system message, one user message, a configurable output limit of 1,500 tokens by default (`max_tokens`), and `chat_template_kwargs.enable_thinking` false to disable thinking on compatible templates. See the [verified server and template contract](docs-review/GENERATOR.md).
 
 ## Prerequisites
 
@@ -52,7 +52,7 @@ Python 3.12 and [uv](https://docs.astral.sh/uv/). `RAG_EMBED_MODEL` is required 
 
 The first `index` downloads the embedding model into `~/.cache/huggingface`. You need network once, Hub access for that id (account, license accept, and `hf auth login` when the repo is gated), and disk for the cache.
 
-`ask` needs only the embed model and an index. `draft` and `chat` also need a writer you install and start yourself: Ollama, llama.cpp, or vLLM on Windows/Linux; on Apple Silicon, `uv sync --extra notebook` and `mlx-lm` with enough unified memory for MedGemma 2 E4B.
+`ask` needs only the embed model and an index. `draft` and `chat` also need a running OpenAI-compatible writer. Choose the platform instructions below.
 
 The indexer reads PDF, CSV, TSV, Parquet, Excel, Markdown, text, and JSON. `data/` and `rag_index/` are gitignored. A fresh clone has no index until you run `index`.
 
@@ -65,7 +65,7 @@ cd local-catalogue
 
 ## Windows
 
-`uv sync` installs the catalog. The writer is Ollama, llama.cpp, or vLLM. `mlx-lm` does not run here. `./local-catalogue` is a bash script; use `python -m src.rag`.
+`uv sync` installs the catalog. Use a CPU writer such as Ollama or llama.cpp with a model already installed. `./local-catalogue` is a bash script; use `python -m src.rag`.
 
 ```powershell
 uv sync
@@ -73,39 +73,38 @@ $env:RAG_EMBED_MODEL = "google/embeddinggemma-2"
 .venv\Scripts\python -m src.rag index --data data-example
 .venv\Scripts\python -m src.rag ask "What figure is in the sample note?"
 $env:RAG_LLM_URL = "http://127.0.0.1:11434/v1/chat/completions"
-$env:RAG_LLM_MODEL = "google/medgemma-2-E4B-it"
+# With more than one model, set RAG_LLM_MODEL to the exact local tag.
 .venv\Scripts\python -m src.rag draft "What figure is in the sample note?"
 ```
 
 In cmd, `set RAG_EMBED_MODEL=google/embeddinggemma-2`.
 
-## macOS
+## macOS on Apple Silicon
 
-`uv sync` installs the catalog. On Apple Silicon the writer we use is `mlx-lm`. The `notebook` extra installs `mlx-lm` and the in-process UI. That extra is Apple Silicon only.
+Run `uv sync` for the catalog. Start the multimodal writer in a separate environment to keep its MLX dependencies isolated. The first launch downloads the checkpoint. Use one server at a time.
 
 ```bash
-uv sync
+source scripts/mac_writer.env
+uv venv --python 3.12 .venv/mlx
+uv pip install --python .venv/mlx/bin/python "$MLX_PACKAGE"
+.venv/mlx/bin/python -m mlx_vlm.server --host 127.0.0.1 --port 8080 --model "$RAG_LLM_MODEL"
+```
+
+In a second terminal, wait for the model's loaded flag on `/v1/models`, then run the catalog.
+
+```bash
+source scripts/mac_writer.env
 export RAG_EMBED_MODEL=google/embeddinggemma-2
 .venv/bin/python -m src.rag index --data data-example
-.venv/bin/python -m src.rag ask "What figure is in the sample note?"
-```
-
-```bash
-uv sync --extra notebook
-.venv/bin/python -m mlx_lm.server --host 127.0.0.1 --port 8080 --model google/medgemma-2-E4B-it
-```
-
-```bash
-export RAG_LLM_MODEL=google/medgemma-2-E4B-it
 .venv/bin/python -m src.rag draft "What figure is in the sample note?"
 .venv/bin/python -m src.rag chat
 ```
 
-`./local-catalogue` prints the how-to, then opens chat. `python -m src.notebook` needs `NOTEBOOK_LLM_MODEL` set to a local folder of MedGemma 2 (`google/medgemma-2-E4B-it` on disk) and `NOTEBOOK_EMBED_MODEL` set to `google/embeddinggemma-2`. The catalog client does not read those variables.
+The [Mac profile](scripts/mac_writer.env) pins `mlx-vlm==0.8.4` and honors existing overrides. If you change the server port, update `RAG_LLM_URL` too. The separate in-process notebook uses `uv sync --extra notebook`, `NOTEBOOK_LLM_MODEL` and `NOTEBOOK_EMBED_MODEL`. Stop the writer before using the notebook.
 
-## Linux
+## Linux and CPU writers
 
-Same catalog commands as macOS. The writer is Ollama, llama.cpp, or vLLM. `mlx-lm` is Apple Silicon only, so skip `--extra notebook`.
+Start an OpenAI-compatible CPU server with your own model, for example Ollama with an installed tag. The example assumes a single advertised model. If the server lists multiple models, export `RAG_LLM_MODEL` with the exact tag from `curl -fsS http://127.0.0.1:11434/v1/models`. A local llama.cpp server can use the default URL if listening on port 8080.
 
 ```bash
 uv sync
@@ -113,11 +112,8 @@ export RAG_EMBED_MODEL=google/embeddinggemma-2
 .venv/bin/python -m src.rag index --data data-example
 .venv/bin/python -m src.rag ask "What figure is in the sample note?"
 export RAG_LLM_URL=http://127.0.0.1:11434/v1/chat/completions
-export RAG_LLM_MODEL=google/medgemma-2-E4B-it
 .venv/bin/python -m src.rag draft "What figure is in the sample note?"
 ```
-
-Ollama listens on port 11434. `RAG_LLM_MODEL` is the tag you started the server with. The writer we recommend is MedGemma 2, `google/medgemma-2-E4B-it`. llama.cpp and vLLM usually listen on 8080 and 8000 and take that Hugging Face id. Set `RAG_LLM_URL` to that server's `/v1/chat/completions`.
 
 ## How a question is answered
 
@@ -125,7 +121,7 @@ Ollama listens on port 11434. `RAG_LLM_MODEL` is the tag you started the server 
 2. Embed. Recommended id: `google/embeddinggemma-2`. `RAG_EMBED_MODEL` runs through `transformers` on CPU, float32, text tower only, 768 numbers. Questions use the question-answering prefix (`task: question answering | query: `). Pages use the document prefix (`title: none | text: `). A snapshot already in the Hugging Face cache is used. Otherwise the first index downloads it.
 3. Search. Reciprocal rank fusion combines DuckDB cosine and in-process BM25 rankings over distinct pages. Whole names can break close ties. Trace scores are cosine similarities.
 4. Read. For each hit, the tool considers that page and its neighbors within the shared evidence budget.
-5. Write. Those pages go to the local server. On Apple Silicon that server is `mlx-lm` started with `google/medgemma-2-E4B-it`. On Windows and Linux it is Ollama, llama.cpp, or vLLM started with that same model. A number guard drops any sentence whose figures are missing from the pages.
+5. Write. The configured server receives the evidence. A number guard checks figures against the cited passages.
 
 Rebuild the index when files or the embedding model change. Each rebuild validates the staged database and checks the input hashes before replacing the live database. Its embedded manifest is authoritative. The JSON copy is for inspection.
 
