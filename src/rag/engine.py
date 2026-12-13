@@ -916,15 +916,24 @@ def should_abstain(question: str, candidates: list[Hit]) -> bool:
     """Conservative evidence floor for the first three distinct fused results."""
     if not candidates:
         return True
-    words = {w for w in terms(question) if len(w) >= 4 and w not in _STOP}
+    tokens = terms(question)
+    words = {w for w in tokens if len(w) >= 4 and w not in _STOP}
     top = candidates[:3]
-    coverage = 0.0
-    for hit in top:
-        body = hit.chunk_text.partition("\n")[2] if hit.chunk_text.startswith("[") else hit.chunk_text
-        fraction = len(words.intersection(terms(body))) / max(1, len(words))
-        coverage = max(coverage, fraction)
+    bodies = [set(terms(h.chunk_text.partition("\n")[2] if h.chunk_text.startswith("[")
+                        else h.chunk_text)) for h in top]
+    coverage = max(len(words & body) for body in bodies) / max(1, len(words))
     cosine = max(h.similarity for h in top)
-    return 0.8 * cosine + 0.2 * coverage < 0.60
+    if 0.8 * cosine + 0.2 * coverage < 0.55:
+        return True
+
+    # A direct question can match a subject closely without mentioning the
+    # requested property anywhere. Avoid applying this to compound questions.
+    if tokens and tokens[0] in {"what", "which"} and "and" not in tokens and question.count("?") <= 1:
+        keys = [w for w in tokens[1:] if len(w) >= 3 and w not in _STOP]
+        focus, subject = set(keys[:2]), set(keys[2:])
+        if len(focus) == 2 and all(focus.isdisjoint(body) for body in bodies):
+            return any(len(subject & body) >= 3 for body in bodies)
+    return False
 
 
 def retrieve(question: str, k: int = 8) -> list[Hit]:

@@ -41,3 +41,19 @@ class RankingTest(unittest.TestCase):
         self.assertTrue(should_abstain("Comet orbit", []))
         self.assertTrue(should_abstain("Comet orbit", [weak]))
         self.assertFalse(should_abstain("Comet orbit", [weak, strong]))
+
+    def test_related_topic_without_the_requested_property(self):
+        from src.rag.engine import should_abstain
+
+        question = "What annual revenue did Northern Rail report last year?"
+        subject = Hit("s", "note", "text", "lines:1-2", "Northern Rail report last year.", 0.88)
+        fact = Hit("f", "note", "text", "lines:3-4", "Annual revenue doubled.", 0.78)
+        self.assertTrue(should_abstain(question, [subject]))
+        self.assertFalse(should_abstain(question, [subject, fact]))
+        self.assertFalse(should_abstain("Compare Northern Rail and Southern Rail.", [subject]))
+
+    def test_low_word_overlap_alone_does_not_discard_an_image_caption(self):
+        from src.rag.engine import should_abstain
+
+        graphic = Hit("p", "a.pdf", "pdf", "p. 8", "Clouds above a city.", 0.68)
+        self.assertFalse(should_abstain("In the illustration which city belongs below the label?", [graphic]))
