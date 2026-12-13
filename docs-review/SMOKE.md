@@ -111,3 +111,31 @@ photo, taken on October 20, 2014, captured light from roads and cities, fishing 
 Search + read 6.024s · writer round trip 4.872s · process 11.843s
 Writer stopped.
 ```
+
+## Apple Silicon one-shot
+
+Run `bash scripts/mac_smoke.sh` at the repository root on the Mac with uv installed, the NASA files in `data/raw/` and the local writer port free. Stop any existing writer and notebook first. The script builds temporary client and MLX environments, copies just these PDFs and indexes them separately. It starts the pinned Gemma writer on loopback, waits for the loaded model ID, runs the same timed processes plus an image question, then stops its child and removes its temporary directory. A text-only fallback fails the image check. The first run needs model downloads and may require existing Hub access. The caches persist.
+
+**This Mac run has not been executed.** Linux checks passed for bash syntax, ShellCheck, refusal on Linux and a simulated readiness loop. The first uv cross-platform dry run used its default macOS 13 target and could not find a compatible MLX wheel. The explicit macOS 26 ARM target below resolved `mlx-vlm==0.8.4`. This checks package resolution alone.
+
+```bash
+bash -n scripts/mac_smoke.sh
+UV_CACHE_DIR=/tmp/forja-uv-cache UV_TOOL_DIR=/tmp/forja-uv-tools UV_TOOL_BIN_DIR=/tmp/forja-uv-bin uvx --from shellcheck-py shellcheck -x scripts/mac_smoke.sh
+bash scripts/mac_smoke.sh  # Linux guard exits with status 1
+source scripts/mac_writer.env
+MACOSX_DEPLOYMENT_TARGET=26.0 UV_CACHE_DIR=/tmp/forja-uv-cache uv pip install --dry-run --python .venv/bin/python --python-platform aarch64-apple-darwin "$MLX_PACKAGE"
+.venv/bin/python - <<'PY'
+from pathlib import Path
+from io import BytesIO
+from unittest.mock import patch
+import json, os, sys
+code=Path("scripts/mac_smoke.sh").read_text().split("<<'PY'\n")[-1].split("\nPY\n")[0]
+def reply(name, loaded):
+    return BytesIO(json.dumps({"data":[{"id":name,"loaded":loaded}]}).encode())
+with (patch("urllib.request.urlopen", side_effect=[OSError(), reply("test",False), reply("other", True),reply("test",True)]) as requests,
+      patch("time.sleep"), patch("sys.argv",["-",str(os.getpid())]), patch.dict(os.environ,RAG_LLM_MODEL="test")):
+    exec(code)
+    assert requests.call_count==4
+    print("readiness passed")
+PY
+```

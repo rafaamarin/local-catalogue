@@ -81,6 +81,8 @@ In cmd, `set RAG_EMBED_MODEL=google/embeddinggemma-2`.
 
 ## macOS on Apple Silicon
 
+With uv, the NASA PDFs and no running writer or notebook, run `bash scripts/mac_smoke.sh` for an isolated install, rebuild and timed smoke including an image. See the [smoke procedure and CPU transcript](docs-review/SMOKE.md). The manual setup below keeps the server available for interactive use.
+
 Run `uv sync` for the catalog. Start the multimodal writer in a separate environment to keep its MLX dependencies isolated. The first launch downloads the checkpoint. Use one server at a time.
 
 ```bash
