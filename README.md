@@ -44,7 +44,7 @@ Traces list the ranked hits with path, page, and cosine score so you can open th
 
 `ask` quotes retrieved text and does not call the writer. `draft` and `chat` send one HTTP request per question. You start the server. `python -m src.rag serve` does not start one.
 
-When `RAG_LLM_MODEL` is unset, the client reads `GET /v1/models`. One id marked loaded wins. If none are marked loaded and the list has one id, that id is sent. An empty list tells you to set `RAG_LLM_MODEL`. Otherwise the client raises and does not POST. Each writer request is one system message, one user message, a current output limit of 512 tokens (`max_tokens`), and `chat_template_kwargs.enable_thinking` false so MedGemma 2 does not burn the budget on hidden reasoning.
+When `RAG_LLM_MODEL` is unset, the client reads `GET /v1/models`. One id marked loaded wins. If none are marked loaded and the list has one id, that id is sent. An empty list tells you to set `RAG_LLM_MODEL`. Otherwise the client raises and does not POST. Each writer request is one system message, one user message, a configurable output limit of 1,500 tokens by default (`max_tokens`), and `chat_template_kwargs.enable_thinking` false so MedGemma 2 does not burn the budget on hidden reasoning.
 
 ## Prerequisites
 
@@ -124,10 +124,24 @@ Ollama listens on port 11434. `RAG_LLM_MODEL` is the tag you started the server 
 1. Split. Files become chunks with a path and a locator (`p. 12`, `rows:40-51`, `lines:1-12`).
 2. Embed. Recommended id: `google/embeddinggemma-2`. `RAG_EMBED_MODEL` runs through `transformers` on CPU, float32, text tower only, 768 numbers. Questions use the question-answering prefix (`task: question answering | query: `). Pages use the document prefix (`title: none | text: `). A snapshot already in the Hugging Face cache is used. Otherwise the first index downloads it.
 3. Search. Reciprocal rank fusion combines DuckDB cosine and in-process BM25 rankings over distinct pages. Whole names can break close ties. Trace scores are cosine similarities.
-4. Read. For each hit, the tool loads that page plus the page on either side, up to 6,000 characters.
+4. Read. For each hit, the tool considers that page and its neighbors within the shared evidence budget.
 5. Write. Those pages go to the local server. On Apple Silicon that server is `mlx-lm` started with `google/medgemma-2-E4B-it`. On Windows and Linux it is Ollama, llama.cpp, or vLLM started with that same model. A number guard drops any sentence whose figures are missing from the pages.
 
 Rebuild the index when files or the embedding model change. Each rebuild validates the staged database and checks the input hashes before replacing the live database. Its embedded manifest is authoritative. The JSON copy is for inspection.
+
+## Runtime budgets
+
+CLI flags take precedence over environment variables. Set the context limit to match the running writer. Check `.venv/bin/python -m src.rag chat --help` for the effective interface.
+
+| Flag | Environment | Default | Applies to |
+| --- | --- | ---: | --- |
+| `--k` or `-k` | `RAG_K` | 8 | Retrieved candidates for ask, draft and chat |
+| `--history-chars` | `RAG_HISTORY_CHARS` | 12000 | Recent conversation characters for chat |
+| `--evidence-chars` | `RAG_EVIDENCE_CHARS` | 24000 | Shared catalog evidence characters |
+| `--context-tokens` | `RAG_CONTEXT_TOKENS` | 32768 | Total writer context |
+| `--max-tokens` | `RAG_MAX_TOKENS` | 1500 | Reserved answer tokens |
+
+The client reserves the output and 128 template tokens, then counts each UTF-8 byte of message text as one token. This conservative estimate for byte-level tokenizers can leave room unused. Actual tokenization and template size depend on the server. Oversized questions fail locally. The terminal discloses clipped catalog input and writer length stops. The numeric guard sees only supplied evidence. Structured findings notes remain whole or fail the combined budget check.
 
 ## Local sessions
 

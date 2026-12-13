@@ -252,7 +252,7 @@ class RequestTest(unittest.TestCase):
                 set(payload),
                 {"model", "messages", "max_tokens", "chat_template_kwargs"},
             )
-            self.assertEqual(payload["max_tokens"], 512)
+            self.assertEqual(payload["max_tokens"], 1500)
             self.assertEqual(
                 payload["chat_template_kwargs"],
                 {"enable_thinking": False},
@@ -333,7 +333,7 @@ class RequestTest(unittest.TestCase):
         post.assert_called_once()
         body = post.call_args.kwargs["json"]
         self.assertEqual(body["model"], "/cache/example-writer")
-        self.assertEqual(body["max_tokens"], 512)
+        self.assertEqual(body["max_tokens"], 1500)
         self.assertEqual(
             body["messages"],
             [
@@ -365,7 +365,7 @@ class RequestTest(unittest.TestCase):
         post.assert_called_once()
         self.assertEqual(post.call_args.args[0], chat)
         self.assertEqual(post.call_args.kwargs["json"]["model"], "your-writer-model")
-        self.assertEqual(post.call_args.kwargs["json"]["max_tokens"], 512)
+        self.assertEqual(post.call_args.kwargs["json"]["max_tokens"], 1500)
 
     def test_unset_model_and_down_server_does_not_post(self) -> None:
         with patch.dict(

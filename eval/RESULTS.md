@@ -121,6 +121,8 @@ Same environment, v1 labels, query order within splits and warm-up as above. Eac
 | [Hybrid, layout and names](results/retrieval-heldout.json) | heldout | 95.00% | 100.00% | 100.00% | 0.9708 | 98.75% | 76.56 / 85.68 | `.venv/bin/python -m src.rag eval --split heldout --label retrieval-heldout` |
 | [Named sessions](results/sessions.json) | dev | 95.00% | 100.00% | 100.00% | 0.9750 | 100.00% | 76.39 / 89.68 | `.venv/bin/python -m src.rag eval --split all --label sessions` |
 | [Named sessions](results/sessions.json) | heldout | 95.00% | 100.00% | 100.00% | 0.9708 | 98.75% | 76.58 / 94.60 | `.venv/bin/python -m src.rag eval --split all --label sessions` |
+| [Joint writer budget](results/budgets.json) | dev | 95.00% | 100.00% | 100.00% | 0.9750 | 100.00% | 83.84 / 108.90 | `.venv/bin/python -m src.rag eval --split all --label budgets` |
+| [Joint writer budget](results/budgets.json) | heldout | 95.00% | 100.00% | 100.00% | 0.9708 | 98.75% | 83.82 / 123.63 | `.venv/bin/python -m src.rag eval --split all --label budgets` |
 <!-- eval rows -->
 
 Rebuilt with `time .venv/bin/python -m src.rag index --data data/raw` before the reliability row. This took 1m38.536s for 459 chunks. The new index stores SHA-256 fingerprints and authoritative metadata inside the database. `.venv/bin/python -m unittest tests.test_rag_index tests.test_rag_eval tests.test_rag_cite tests.test_rag_draft` passed 96 tests including failure injection, same-length input replacement and FIFO eviction.

@@ -9,7 +9,8 @@ from pathlib import Path
 
 import httpx
 
-from src.rag.draft import Earlier, THREAD_CAP, thread_text
+from src.rag.draft import Earlier, thread_text
+from src.rag.options import Options, add_options, options
 from src.rag.session import Session, resolve, source_hint
 
 _COMPLETION_URL = "http://127.0.0.1:8080/v1/chat/completions"
@@ -86,23 +87,23 @@ def _listed_model_id(body: object) -> str | None:
     return None
 
 
-def completion_payload(system: str, user: str) -> dict:
+def completion_payload(system: str, user: str, limits: Options = Options()) -> dict:
+    if len(system.encode()) + len(user.encode()) > limits.input_bytes:
+        raise ValueError("Prompt exceeds the input budget. Increase --context-tokens.")
     return {
         "model": completion_model(),
         "messages": [
             {"role": "system", "content": system},
             {"role": "user", "content": user},
         ],
-        "max_tokens": 512,
-        # MedGemma 2 via mlx-lm otherwise spends the 512-token budget on
-        # reasoning and returns content=null (finish_reason=length).
+        "max_tokens": limits.max_tokens,
         "chat_template_kwargs": {"enable_thinking": False},
     }
 
 
-def complete_chat(system: str, user: str) -> str:
+def complete_chat(system: str, user: str, limits: Options = Options()) -> str:
     """POST one chat completion to the OpenAI-compatible server already running."""
-    payload = completion_payload(system, user)
+    payload = completion_payload(system, user, limits)
     response = httpx.post(
         completion_url(),
         json=payload,
@@ -110,9 +111,14 @@ def complete_chat(system: str, user: str) -> str:
     )
     response.raise_for_status()
     try:
-        content = response.json()["choices"][0]["message"]["content"]
+        choice = response.json()["choices"][0]
+        content = choice["message"]["content"]
     except (KeyError, IndexError, TypeError):
         raise RuntimeError("The model returned an empty completion.") from None
+    if choice.get("finish_reason") == "length":
+        if not content:
+            raise RuntimeError("Writer stopped at its length limit without returning text.")
+        return content + "\n\nWriter stopped at its length limit."
     if not isinstance(content, str) or content == "":
         raise RuntimeError("The model returned an empty completion.")
     return content
@@ -161,7 +167,7 @@ def _open_target(target: str) -> None:
     subprocess.run(["open", unquote(parsed.path)], check=True)
 
 
-def _chat(name: str | None, budget: int) -> int:
+def _chat(name: str | None, limits: Options) -> int:
     import importlib.util
     import sys
 
@@ -210,7 +216,7 @@ def _chat(name: str | None, budget: int) -> int:
     color = terminal_color()
     set_enabled(color)
     try:
-        recall = Session(root / "rag_index/sessions.sqlite3", name, budget)
+        recall = Session(root / "rag_index/sessions.sqlite3", name, limits.history_chars)
     except ValueError as exc:
         raise SystemExit(str(exc)) from None
     write(f"Session · {recall.name}\n")
@@ -218,7 +224,7 @@ def _chat(name: str | None, budget: int) -> int:
         return run_chat(
             lines(),
             write,
-            ask=lambda line: _chat_turn(line, color=color, root=root, recall=recall),
+            ask=lambda line: _chat_turn(line, color=color, root=root, recall=recall, limits=limits),
             sources=sources,
             reindex=reindex,
             opener=_open_target,
@@ -230,7 +236,8 @@ def _chat(name: str | None, budget: int) -> int:
         set_enabled(False)
 
 
-def _chat_turn(line: str, *, color: bool = False, root: Path | None = None, recall=None):
+def _chat_turn(line: str, *, color: bool = False, root: Path | None = None, recall=None,
+               limits: Options = Options()):
     from src.rag.chat import Trace, Turn, explanation_text, finding_cards, is_findings_line, plain_prose
     from src.rag.steer import ADVICE_REPLY, advice_request
 
@@ -238,8 +245,8 @@ def _chat_turn(line: str, *, color: bool = False, root: Path | None = None, reca
         _remember(recall, line, ADVICE_REPLY, ())
         return Turn(explanation_text(ADVICE_REPLY), [])
     if is_findings_line(line):
-        return _findings_turn(line, Trace, Turn, finding_cards, plain_prose, color, root, recall)
-    return _catalog_turn(line, Trace, Turn, plain_prose, color, root, recall)
+        return _findings_turn(line, Trace, Turn, finding_cards, plain_prose, color, root, recall, limits)
+    return _catalog_turn(line, Trace, Turn, plain_prose, color, root, recall, limits)
 
 
 def _cited_traces(trace_type, hits, root: Path | None):
@@ -276,16 +283,16 @@ def _catalog_turn(
     color: bool = False,
     root: Path | None = None,
     recall=None,
+    limits: Options = Options(),
 ):
     from src.rag.chat import explanation_text
     from src.rag.draft import (
         READING,
         catalog_readings,
         guard_text,
-        pack_hits,
+        fit_prompt,
         panel_and_support,
         read_lines,
-        reading_message,
     )
     from src.rag.engine import INSUFFICIENT, file_chunks, retrieve
     from src.rag.steer import HYPOTHESIS_LABEL, hypothesis_request, steer_reply
@@ -293,7 +300,7 @@ def _catalog_turn(
 
     with color_scope(color):
         query = resolve(question, recall.turns if recall else [])
-        hits = retrieve(query, k=8)
+        hits = retrieve(query, k=limits.k)
         panel, grounded, language = panel_and_support(query, hits, color=color, root=root)
         if not grounded:
             _remember(recall, question, INSUFFICIENT[language], ())
@@ -303,18 +310,21 @@ def _catalog_turn(
                 body = f"{explanation_text(HYPOTHESIS_LABEL)}\n\n{panel}"
             return turn_type(body, traces)
 
-        # Prompt [n], the trace cards, and /open N are this packed list:
-        # grounded only, at most four, weakest first. Nothing else is openable.
-        packed = pack_hits(grounded)
-        readings = catalog_readings(packed, file_chunks)
+        # Keep prompt slots, trace cards and /open aligned after trimming.
+        prior = recall.turns if recall else []
+        neighborhoods = catalog_readings(grounded, file_chunks, limits.evidence_chars)
+        prompt = fit_prompt(question, neighborhoods, root, prior, limits)
+        readings = prompt.readings
+        packed = grounded[:len(readings)]
         panel, _, language = panel_and_support(query, packed, color=color, root=root)
         traces = _cited_traces(trace_type, packed, root)
         corpus = "\n".join(reading.text for reading in readings)
         lines = read_lines(readings, root)
-        prior = None if recall is None else recall.turns
+        if prompt.truncated:
+            lines += "\nContext truncated to fit the configured budget."
 
         def complete() -> str:
-            raw = complete_chat(READING, reading_message(question, readings, root, prior))
+            raw = complete_chat(READING, prompt.user, limits=limits)
             return guard_text(plain(raw), corpus, language)
 
         def shown(paragraph: str, *, failed: bool = False) -> str:
@@ -350,6 +360,7 @@ def _findings_turn(
     color: bool = False,
     root: Path | None = None,
     recall=None,
+    limits: Options = Options(),
 ):
     from src.rag.chat import explanation_text
     from src.rag.draft import SYSTEM, earlier_block, guard_text, user_message_from_note
@@ -379,7 +390,7 @@ def _findings_turn(
             block = "" if recall is None else earlier_block(recall.turns)
             if block:
                 message = f"{block}\n\n{message}"
-            raw = complete_chat(SYSTEM, message)
+            raw = complete_chat(SYSTEM, message, limits=limits)
             return guard_text(plain(raw), note, "en")
 
         try:
@@ -406,11 +417,11 @@ def main() -> None:
 
     ask_parser = sub.add_parser("ask", help="ask one question against the index")
     ask_parser.add_argument("question")
-    ask_parser.add_argument("-k", type=int, default=8)
+    add_options(ask_parser, search_only=True)
 
     draft_parser = sub.add_parser("draft", help="ask, then one paragraph from the local model")
     draft_parser.add_argument("question", nargs="?")
-    draft_parser.add_argument("-k", type=int, default=8)
+    add_options(draft_parser)
     draft_parser.add_argument("--outcome", default=None, help="exact outcome match on a findings table")
     draft_parser.add_argument("--group", default=None, help="group substring; spaces ignored")
     draft_parser.add_argument("--statistic", default=None, help="exact statistic match")
@@ -421,7 +432,7 @@ def main() -> None:
     chat_parser.add_argument("--guide", action="store_true", help="print the how-to and exit")
 
     chat_parser.add_argument("--session", help="resume a named local conversation")
-    chat_parser.add_argument("--history-chars", type=int, default=os.getenv("RAG_HISTORY_CHARS", THREAD_CAP))
+    add_options(chat_parser)
 
     evaluate = sub.add_parser("eval", help="measure PDF page retrieval without the writer")
     evaluate.add_argument("--set", type=Path)
@@ -451,6 +462,11 @@ def main() -> None:
     sub.add_parser("serve", help="refuses: does not start a server")
 
     args = parser.parse_args()
+    if args.cmd in ("ask", "draft", "chat"):
+        try:
+            limits = options(args)
+        except ValueError as exc:
+            parser.error(str(exc))
     if args.cmd == "index":
         from src.rag.engine import index_catalog
 
@@ -516,7 +532,7 @@ def main() -> None:
             question = args.question or ", ".join(parts)
             print(note, end="", flush=True)
             try:
-                raw = complete_chat(SYSTEM, user_message_from_note(question, note))
+                raw = complete_chat(SYSTEM, user_message_from_note(question, note), limits=limits)
             except Exception as exc:
                 print(draft_tail(f"The model did not answer ({exc.__class__.__name__}: {exc})."))
                 return
@@ -527,49 +543,19 @@ def main() -> None:
             )
             print(draft_tail(paragraph))
             return
+        from src.rag.chat import Trace, Turn, plain_prose
         from src.rag.steer import ADVICE_REPLY, advice_request
+        from src.rag.theme import terminal_color
 
         if advice_request(args.question):
             print(ADVICE_REPLY)
             return
-        from src.rag.draft import (
-            READING,
-            catalog_readings,
-            draft_reading,
-            guard_text,
-            pack_hits,
-            panel_and_support,
-            reading_message,
-        )
-        from src.rag.engine import file_chunks, retrieve
-        from src.rag.theme import terminal_color
-
-        root = Path(__file__).resolve().parents[2]
-        panel, grounded, language = panel_and_support(
-            args.question,
-            retrieve(args.question, k=args.k),
-            color=terminal_color(),
-            root=root,
-        )
-        print(panel, flush=True)
-        if not grounded:
-            return
-        packed = pack_hits(grounded)
-        readings = catalog_readings(packed, file_chunks)
-        corpus = "\n".join(reading.text for reading in readings)
         try:
-            raw = complete_chat(READING, reading_message(args.question, readings, root))
-        except Exception as exc:
-            print(
-                draft_reading(
-                    f"The model did not answer ({exc.__class__.__name__}: {exc}).",
-                    readings,
-                    root,
-                )
-            )
-            return
-        paragraph = guard_text(raw, corpus, language)
-        print(draft_reading(paragraph, readings, root))
+            turn = _catalog_turn(args.question, Trace, Turn, plain_prose, terminal_color(),
+                                 Path(__file__).resolve().parents[2], limits=limits)
+        except ValueError as exc:
+            raise SystemExit(str(exc)) from None
+        print(turn.text)
         return
     if args.cmd == "chat":
         if args.guide:
@@ -577,9 +563,7 @@ def main() -> None:
 
             print(HOWTO, end="")
             return
-        if args.history_chars < 0:
-            parser.error("--history-chars cannot be negative")
-        raise SystemExit(_chat(args.session, args.history_chars))
+        raise SystemExit(_chat(args.session, limits))
     if args.cmd == "eval":
         from src.rag.evaluation import run_eval
 

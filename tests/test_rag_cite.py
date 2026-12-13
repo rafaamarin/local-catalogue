@@ -328,7 +328,7 @@ class GuardAndSteerTest(unittest.TestCase):
         ]
         seen: dict[str, str] = {}
 
-        def complete(_system: str, user: str) -> str:
+        def complete(_system: str, user: str, **kwargs) -> str:
             seen["user"] = user
             return "Cited fragment [1]."
 
@@ -558,7 +558,7 @@ class MemoryTest(unittest.TestCase):
         )
         seen: dict[str, str] = {}
 
-        def complete(_system: str, user: str) -> str:
+        def complete(_system: str, user: str, **kwargs) -> str:
             seen["user"] = user
             return "The figure was 17% [1]. The other arm was 12%."
 
@@ -605,7 +605,7 @@ class MemoryTest(unittest.TestCase):
         ]
         users: list[str] = []
 
-        def complete(_system: str, user: str) -> str:
+        def complete(_system: str, user: str, **kwargs) -> str:
             users.append(user)
             return "The figure was 17% [2]."
 
@@ -732,7 +732,7 @@ class MemoryTest(unittest.TestCase):
         ]
         seen: dict[str, str] = {}
 
-        def complete(system: str, user: str) -> str:
+        def complete(system: str, user: str, **kwargs) -> str:
             seen["system"] = system
             seen["user"] = user
             return "See REC-B and also REC-A in the note. The other arm was 12%."
@@ -754,7 +754,7 @@ class MemoryTest(unittest.TestCase):
         self.assertEqual(recall.turns[-1].cited, ("REC-A", "REC-B"))
         self.assertEqual(recall.turns[0].question, "old catalog sample question")
 
-        def boom(_system: str, _user: str) -> str:
+        def boom(_system: str, _user: str, **kwargs) -> str:
             raise RuntimeError("down")
 
         with (
@@ -779,7 +779,7 @@ class MemoryTest(unittest.TestCase):
         )
         catalog_users: list[str] = []
 
-        def catalog(_system: str, user: str) -> str:
+        def catalog(_system: str, user: str, **kwargs) -> str:
             catalog_users.append(user)
             return "The figure was 17% [1]."
 

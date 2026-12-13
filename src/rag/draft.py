@@ -11,6 +11,8 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+from src.rag.options import Options
+
 BODY_CAP = 1400
 PACK_LIMIT = 4
 
@@ -43,7 +45,7 @@ _SENTENCE_SPLIT = re.compile(r"(?<=[.!?])\s+")
 
 
 READING_CAP = 6000
-THREAD_CAP = 12000
+THREAD_CAP = Options.history_chars
 THREAD_EMPTY = "This session has no turns yet."
 
 
@@ -52,6 +54,7 @@ class Reading:
     source_path: str
     span: str
     text: str
+    truncated: bool = False
 
 
 @dataclass(frozen=True)
@@ -89,14 +92,14 @@ def _range_of(locator: str) -> tuple[str, int, int] | None:
     return match.group(1), int(match.group(2)), int(match.group(3))
 
 
-def _one_reading(anchor: Hit, siblings: list[Hit]) -> Reading:
+def _one_reading(anchor: Hit, siblings: list[Hit], cap: int = READING_CAP) -> Reading:
     pool = list(siblings)
     if not any(chunk.chunk_id == anchor.chunk_id for chunk in pool):
         pool.insert(0, anchor)
     ordered = _ordered(anchor, pool)
     parts: list[str] = []
     used: list[Hit] = []
-    remaining = READING_CAP
+    remaining = cap
     for chunk in ordered:
         if remaining <= 0:
             break
@@ -109,7 +112,8 @@ def _one_reading(anchor: Hit, siblings: list[Hit]) -> Reading:
         remaining -= len(body)
         if len(chunk.chunk_text) > len(body):
             break
-    return Reading(anchor.source_path, _span(anchor, used), "\n\n".join(parts))
+    return Reading(anchor.source_path, _span(anchor, used), "\n\n".join(parts),
+                   sum(len(h.chunk_text) for h in ordered) > cap)
 
 
 def _ordered(anchor: Hit, pool: list[Hit]) -> list[Hit]:
@@ -185,6 +189,7 @@ def _span(anchor: Hit, used: list[Hit]) -> str:
 def catalog_readings(
     anchors: list[Hit],
     load_file: Callable[[str], list[Hit]],
+    cap: int = READING_CAP,
 ) -> list[Reading]:
     """Load each source once. A failed load reads that anchor alone."""
     by_source: dict[str, list[Hit]] = {}
@@ -195,7 +200,7 @@ def catalog_readings(
             by_source[anchor.source_path] = list(load_file(anchor.source_path))
         except Exception:
             by_source[anchor.source_path] = []
-    return readings_for(anchors, by_source)
+    return [_one_reading(anchor, by_source[anchor.source_path], cap) for anchor in anchors]
 
 
 def display_path(source_path: str, root: Path | None) -> str:
@@ -393,3 +398,43 @@ def _claims(text: str) -> list[str]:
     claims.extend(match.group(0) for match in _RANGE_RE.finditer(text))
     claims.extend(match.group(0) for match in _NUMBER_RE.finditer(text))
     return claims
+
+
+@dataclass(frozen=True)
+class Prompt:
+    user: str
+    readings: list[Reading]
+    truncated: bool
+
+
+def fit_prompt(question: str, readings: list[Reading], root: Path | None,
+               prior: Sequence[Earlier], limits: Options) -> Prompt:
+    """Reserve the output first. Drop history before displacing the question."""
+    base = reading_message(question, [], root)
+    room = limits.input_bytes - len(READING.encode()) - len(base.encode())
+    history = fit_turns(prior, limits.history_chars)
+    while history and len(earlier_block(history).encode()) + 2 > room // 2:
+        history.pop(0)
+    if history:
+        room -= len(earlier_block(history).encode()) + 2
+
+    kept = []
+    remaining = limits.evidence_chars
+    truncated = list(prior) != history
+    for i, reading in enumerate(readings, 1):
+        header = f"[{i}] {display_path(reading.source_path, root)} | {reading.span}\n"
+        room -= len(header.encode()) + (2 if kept else 0)
+        if room <= 0 or not remaining:
+            truncated = True
+            break
+        text = reading.text[:remaining].encode()[:room].decode(errors="ignore")
+        if not text:
+            truncated = True
+            break
+        truncated |= reading.truncated or text != reading.text
+        kept.append(Reading(reading.source_path, reading.span, text))
+        room -= len(text.encode())
+        remaining -= len(text)
+    if not kept:
+        raise ValueError("No room for evidence. Increase --context-tokens or reduce --max-tokens.")
+    return Prompt(reading_message(question, kept, root, history), kept, truncated)
