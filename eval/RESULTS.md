@@ -123,6 +123,8 @@ Same environment, v1 labels, query order within splits and warm-up as above. Eac
 | [Named sessions](results/sessions.json) | heldout | 95.00% | 100.00% | 100.00% | 0.9708 | 98.75% | 76.58 / 94.60 | `.venv/bin/python -m src.rag eval --split all --label sessions` |
 | [Joint writer budget](results/budgets.json) | dev | 95.00% | 100.00% | 100.00% | 0.9750 | 100.00% | 83.84 / 108.90 | `.venv/bin/python -m src.rag eval --split all --label budgets` |
 | [Joint writer budget](results/budgets.json) | heldout | 95.00% | 100.00% | 100.00% | 0.9708 | 98.75% | 83.82 / 123.63 | `.venv/bin/python -m src.rag eval --split all --label budgets` |
+| [Bounded evidence search](results/agent.json) | dev | 95.00% | 100.00% | 100.00% | 0.9750 | 100.00% | 76.60 / 100.52 | `.venv/bin/python -m src.rag eval --split all --label agent` |
+| [Bounded evidence search](results/agent.json) | heldout | 95.00% | 100.00% | 100.00% | 0.9708 | 98.75% | 77.48 / 103.85 | `.venv/bin/python -m src.rag eval --split all --label agent` |
 <!-- eval rows -->
 
 Rebuilt with `time .venv/bin/python -m src.rag index --data data/raw` before the reliability row. This took 1m38.536s for 459 chunks. The new index stores SHA-256 fingerprints and authoritative metadata inside the database. `.venv/bin/python -m unittest tests.test_rag_index tests.test_rag_eval tests.test_rag_cite tests.test_rag_draft` passed 96 tests including failure injection, same-length input replacement and FIFO eviction.
@@ -147,3 +149,27 @@ Equal-weight reciprocal rank fusion (offset 5, at least 40 candidates per list) 
 | [raw](results/followups-raw-heldout.json) | heldout | 8 | 37.50% | `.venv/bin/python -m src.rag eval --followups raw --split heldout --label followups-raw-heldout` |
 | [legacy](results/followups-legacy-heldout.json) | heldout | 8 | 62.50% | `.venv/bin/python -m src.rag eval --followups legacy --split heldout --label followups-legacy-heldout` |
 | [resolved](results/followups-resolved-heldout.json) | heldout | 8 | 100.00% | `.venv/bin/python -m src.rag eval --followups resolved --split heldout --label followups-resolved-heldout` |
+
+### Agent evidence check
+
+The standalone ranking above excludes follow-on lookups. On dev the agent retained both gold pages as anchors for each multi-hop item, including after prompt fitting. This checks page coverage only. The extra retrieval can still introduce irrelevant passages. The bounded search and fake writer are exercised by `.venv/bin/python -m unittest tests.test_rag_agent`.
+
+```bash
+.venv/bin/python - <<'PY'
+from pathlib import Path
+from src.rag import engine
+from src.rag.agent import gather
+from src.rag.options import Options
+from src.rag.draft import fit_prompt
+from src.rag.evaluation import load_cases,page_ranks
+import tempfile
+with tempfile.TemporaryDirectory() as cache:
+    engine.INDEX_DIR = Path(cache)
+    for case in load_cases(Path("eval/nasa_v1.jsonl"), "dev"):
+        if case.type != "multi-hop": continue
+        steps = []
+        result = gather(case.question, Options(), steps.append)
+        prompt = fit_prompt(case.question, result.readings, None, [], Options()) if result.anchors else None
+        print(case.id, [s.stage for s in steps], page_ranks(case,result.anchors), [r.span for r in prompt.readings] if prompt else [])
+PY
+```

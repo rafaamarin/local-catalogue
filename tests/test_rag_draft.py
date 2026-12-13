@@ -627,7 +627,8 @@ class ReadingPromptTest(unittest.TestCase):
         self.assertEqual(lines, "Read p. 1 · missing.pdf")
 
     def test_reading_prompt_names_the_two_cases(self) -> None:
-        self.assertIn("health, and wellness", READING)
+        self.assertNotIn("health, and wellness", READING)
+        self.assertIn("Combine evidence", READING)
         self.assertIn("two readings", READING)
         self.assertIn("would change the answer", READING)
         self.assertIn("Do not diagnose and do not recommend treatment.", READING)
@@ -678,7 +679,7 @@ class ReadingPromptTest(unittest.TestCase):
         ]
         readings = catalog_readings(anchors, load)
         self.assertEqual(calls, ["a.pdf"])
-        self.assertEqual([item.span for item in readings], ["p. 2-3", "p. 2-3"])
+        self.assertEqual([item.span for item in readings], ["p. 2", "p. 3"])
 
     def test_draft_reading_places_the_read_line_before_the_paragraph(self) -> None:
         reading = Reading("a.pdf", "p. 4-6", "body")

@@ -224,7 +224,8 @@ def _chat(name: str | None, limits: Options) -> int:
         return run_chat(
             lines(),
             write,
-            ask=lambda line: _chat_turn(line, color=color, root=root, recall=recall, limits=limits),
+            ask=lambda line: _chat_turn(line, color=color, root=root, recall=recall, limits=limits,
+                                        emit=lambda step: write(f"  {step.stage} · {step.detail}\n")),
             sources=sources,
             reindex=reindex,
             opener=_open_target,
@@ -237,7 +238,7 @@ def _chat(name: str | None, limits: Options) -> int:
 
 
 def _chat_turn(line: str, *, color: bool = False, root: Path | None = None, recall=None,
-               limits: Options = Options()):
+               limits: Options = Options(), emit=None):
     from src.rag.chat import Trace, Turn, explanation_text, finding_cards, is_findings_line, plain_prose
     from src.rag.steer import ADVICE_REPLY, advice_request
 
@@ -246,7 +247,7 @@ def _chat_turn(line: str, *, color: bool = False, root: Path | None = None, reca
         return Turn(explanation_text(ADVICE_REPLY), [])
     if is_findings_line(line):
         return _findings_turn(line, Trace, Turn, finding_cards, plain_prose, color, root, recall, limits)
-    return _catalog_turn(line, Trace, Turn, plain_prose, color, root, recall, limits)
+    return _catalog_turn(line, Trace, Turn, plain_prose, color, root, recall, limits, emit)
 
 
 def _cited_traces(trace_type, hits, root: Path | None):
@@ -284,27 +285,29 @@ def _catalog_turn(
     root: Path | None = None,
     recall=None,
     limits: Options = Options(),
+    emit=None,
 ):
+    from src.rag.agent import Step, gather
     from src.rag.chat import explanation_text
     from src.rag.draft import (
         READING,
-        catalog_readings,
-        guard_text,
+        guard_cited,
         fit_prompt,
         panel_and_support,
         read_lines,
     )
-    from src.rag.engine import INSUFFICIENT, file_chunks, retrieve
+    from src.rag.engine import INSUFFICIENT
     from src.rag.steer import HYPOTHESIS_LABEL, hypothesis_request, steer_reply
     from src.rag.theme import color_scope, paint
 
     with color_scope(color):
         query = resolve(question, recall.turns if recall else [])
-        hits = retrieve(query, k=limits.k)
-        panel, grounded, language = panel_and_support(query, hits, color=color, root=root)
-        if not grounded:
+        emit = emit or (lambda step: None)
+        evidence = gather(question, limits, emit, query)
+        if not evidence.anchors:
+            panel, _, language = panel_and_support(question, evidence.hits, color=color, root=root)
             _remember(recall, question, INSUFFICIENT[language], ())
-            traces = _cited_traces(trace_type, hits, root)
+            traces = _cited_traces(trace_type, evidence.hits, root)
             body = panel
             if hypothesis_request(question):
                 body = f"{explanation_text(HYPOTHESIS_LABEL)}\n\n{panel}"
@@ -312,20 +315,19 @@ def _catalog_turn(
 
         # Keep prompt slots, trace cards and /open aligned after trimming.
         prior = recall.turns if recall else []
-        neighborhoods = catalog_readings(grounded, file_chunks, limits.evidence_chars)
-        prompt = fit_prompt(question, neighborhoods, root, prior, limits)
+        prompt = fit_prompt(question, evidence.readings, root, prior, limits)
         readings = prompt.readings
-        packed = grounded[:len(readings)]
+        packed = evidence.anchors[:len(readings)]
         panel, _, language = panel_and_support(query, packed, color=color, root=root)
         traces = _cited_traces(trace_type, packed, root)
-        corpus = "\n".join(reading.text for reading in readings)
         lines = read_lines(readings, root)
         if prompt.truncated:
             lines += "\nContext truncated to fit the configured budget."
 
         def complete() -> str:
+            emit(Step("answer", f"{len(readings)} passages"))
             raw = complete_chat(READING, prompt.user, limits=limits)
-            return guard_text(plain(raw), corpus, language)
+            return guard_cited(plain(raw), readings, language)
 
         def shown(paragraph: str, *, failed: bool = False) -> str:
             body = _explained(
@@ -552,7 +554,8 @@ def main() -> None:
             return
         try:
             turn = _catalog_turn(args.question, Trace, Turn, plain_prose, terminal_color(),
-                                 Path(__file__).resolve().parents[2], limits=limits)
+                                 Path(__file__).resolve().parents[2], limits=limits,
+                                 emit=lambda step: print(f"  {step.stage} · {step.detail}", flush=True))
         except ValueError as exc:
             raise SystemExit(str(exc)) from None
         print(turn.text)

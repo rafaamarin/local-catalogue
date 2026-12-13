@@ -1,0 +1,60 @@
+import unittest
+from unittest.mock import patch
+
+from src.rag.__main__ import _chat_turn
+from src.rag.agent import gather
+from src.rag.draft import Reading, guard_cited
+from src.rag.engine import Hit, INSUFFICIENT
+from src.rag.options import Options
+
+
+class AgentTest(unittest.TestCase):
+    alpha = Hit("a", "notes.pdf", "pdf", "p. 1", "Alpha counts 11 stars.", 0.8)
+    beta = Hit("b", "notes.pdf", "pdf", "p. 9", "Beta counts 22 stars.", 0.8)
+
+    def test_missing_comparison_uses_second_lookup_and_one_writer(self):
+        events = []
+
+        def writer(system, prompt, **kwargs):
+            self.assertEqual(events[-1].stage, "answer")
+            self.assertIn("Alpha counts", prompt)
+            self.assertIn("Beta counts", prompt)
+            return "Alpha counts 11 stars [1]. Beta counts 22 stars [2]."
+
+        with (
+            patch("src.rag.engine.retrieve", side_effect=[[self.alpha], [self.beta]]) as search,
+            patch("src.rag.engine.file_chunks", return_value=[self.alpha, self.beta]) as load,
+            patch("src.rag.__main__.complete_chat", side_effect=writer) as complete,
+        ):
+            turn = _chat_turn("Compare Alpha and Beta", emit=events.append)
+        self.assertEqual([e.stage for e in events],
+                         ["plan", "retrieve", "read", "retrieve", "read", "answer"])
+        self.assertEqual(search.call_count, 2)
+        self.assertEqual(load.call_count, 1)
+        self.assertEqual(complete.call_count, 1)
+        self.assertEqual([t.locator for t in turn.traces], ["p. 1", "p. 9"])
+        self.assertIn("Beta counts 22 stars [2].", turn.text)
+
+    def test_already_covered_search_is_idempotent(self):
+        with (
+            patch("src.rag.engine.retrieve", return_value=[self.alpha, self.beta]) as search,
+            patch("src.rag.engine.file_chunks", return_value=[self.alpha, self.beta]),
+        ):
+            results = [gather("Compare Alpha and Beta", Options(), lambda e: None) for _ in range(2)]
+        self.assertEqual(results[0], results[1])
+        self.assertEqual(search.call_count, 2)
+
+    def test_empty_result_stops_at_bound_and_does_not_write(self):
+        events = []
+        with patch("src.rag.engine.retrieve", return_value=[]) as search, patch(
+                "src.rag.__main__.complete_chat") as complete:
+            _chat_turn("Compare Alpha and Beta", emit=events.append)
+        self.assertEqual(search.call_count, 3)
+        self.assertEqual(events[-1].stage, "stop")
+        complete.assert_not_called()
+
+    def test_numeric_boundaries_and_citation_scope(self):
+        pages = [Reading("a", "p. 2", "17 years."), Reading("b", "p. 3", "7 years.")]
+        for answer in ("7 years [1].", "17 years [3].", "17 years [2].", "7 years [0]."):
+            self.assertEqual(guard_cited(answer, pages, "en"), INSUFFICIENT["en"])
+        self.assertEqual(guard_cited("7 years [2].", pages, "en"), "7 years [2].")
