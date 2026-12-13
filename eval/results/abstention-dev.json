@@ -1,0 +1,843 @@
+{
+  "set": "nasa_v1.jsonl",
+  "set_sha256": "0c0b49ad7463c5d640016f74f415ee5d3b276744349c3163ab41b487e591339c",
+  "model": "google/embeddinggemma-2",
+  "chunk_count": 646,
+  "split": "dev",
+  "k": 5,
+  "depth": 5,
+  "overall": {
+    "n": 40,
+    "hit@1": 0.95,
+    "hit@3": 1.0,
+    "hit@5": 1.0,
+    "mrr": 0.975,
+    "recall@5": 1.0,
+    "n_unanswerable": 0,
+    "n_abstained": 0,
+    "abstention_precision": null,
+    "abstention_recall": null,
+    "abstention_f1": null,
+    "false_abstain_rate": 0.0,
+    "median_ms": 80.74517700151773,
+    "p95_ms": 121.39693600329338
+  },
+  "by_doc": {
+    "earth_at_night_508.pdf": {
+      "n": 20,
+      "hit@1": 0.95,
+      "hit@3": 1.0,
+      "hit@5": 1.0,
+      "mrr": 0.975,
+      "recall@5": 1.0,
+      "n_unanswerable": 0,
+      "n_abstained": 0,
+      "abstention_precision": null,
+      "abstention_recall": null,
+      "abstention_f1": null,
+      "false_abstain_rate": 0.0,
+      "median_ms": 82.26268549697124,
+      "p95_ms": 119.87342000065837
+    },
+    "hst_overview_fact_sheet.pdf": {
+      "n": 6,
+      "hit@1": 1.0,
+      "hit@3": 1.0,
+      "hit@5": 1.0,
+      "mrr": 1.0,
+      "recall@5": 1.0,
+      "n_unanswerable": 0,
+      "n_abstained": 0,
+      "abstention_precision": null,
+      "abstention_recall": null,
+      "abstention_f1": null,
+      "false_abstain_rate": 0.0,
+      "median_ms": 91.71869599958882,
+      "p95_ms": 136.48947200272232
+    },
+    "hubblefocusgalaxies.pdf": {
+      "n": 14,
+      "hit@1": 0.9285714285714286,
+      "hit@3": 1.0,
+      "hit@5": 1.0,
+      "mrr": 0.9642857142857143,
+      "recall@5": 1.0,
+      "n_unanswerable": 0,
+      "n_abstained": 0,
+      "abstention_precision": null,
+      "abstention_recall": null,
+      "abstention_f1": null,
+      "false_abstain_rate": 0.0,
+      "median_ms": 77.27499600150622,
+      "p95_ms": 111.70983800548129
+    }
+  },
+  "by_type": {
+    "caption": {
+      "n": 10,
+      "hit@1": 1.0,
+      "hit@3": 1.0,
+      "hit@5": 1.0,
+      "mrr": 1.0,
+      "recall@5": 1.0,
+      "n_unanswerable": 0,
+      "n_abstained": 0,
+      "abstention_precision": null,
+      "abstention_recall": null,
+      "abstention_f1": null,
+      "false_abstain_rate": 0.0,
+      "median_ms": 77.6097710004251,
+      "p95_ms": 119.87342000065837
+    },
+    "factual": {
+      "n": 7,
+      "hit@1": 0.8571428571428571,
+      "hit@3": 1.0,
+      "hit@5": 1.0,
+      "mrr": 0.9285714285714286,
+      "recall@5": 1.0,
+      "n_unanswerable": 0,
+      "n_abstained": 0,
+      "abstention_precision": null,
+      "abstention_recall": null,
+      "abstention_f1": null,
+      "false_abstain_rate": 0.0,
+      "median_ms": 83.98989499983145,
+      "p95_ms": 95.82351500284858
+    },
+    "multi-hop": {
+      "n": 4,
+      "hit@1": 1.0,
+      "hit@3": 1.0,
+      "hit@5": 1.0,
+      "mrr": 1.0,
+      "recall@5": 1.0,
+      "n_unanswerable": 0,
+      "n_abstained": 0,
+      "abstention_precision": null,
+      "abstention_recall": null,
+      "abstention_f1": null,
+      "false_abstain_rate": 0.0,
+      "median_ms": 87.43386999776703,
+      "p95_ms": 99.73472000274342
+    },
+    "number": {
+      "n": 9,
+      "hit@1": 0.8888888888888888,
+      "hit@3": 1.0,
+      "hit@5": 1.0,
+      "mrr": 0.9444444444444444,
+      "recall@5": 1.0,
+      "n_unanswerable": 0,
+      "n_abstained": 0,
+      "abstention_precision": null,
+      "abstention_recall": null,
+      "abstention_f1": null,
+      "false_abstain_rate": 0.0,
+      "median_ms": 100.0426239988883,
+      "p95_ms": 129.75243200344266
+    },
+    "paraphrase": {
+      "n": 10,
+      "hit@1": 1.0,
+      "hit@3": 1.0,
+      "hit@5": 1.0,
+      "mrr": 1.0,
+      "recall@5": 1.0,
+      "n_unanswerable": 0,
+      "n_abstained": 0,
+      "abstention_precision": null,
+      "abstention_recall": null,
+      "abstention_f1": null,
+      "false_abstain_rate": 0.0,
+      "median_ms": 76.56644050075556,
+      "p95_ms": 136.48947200272232
+    }
+  },
+  "queries": [
+    {
+      "id": "earth-001",
+      "gold_page_ranks": [
+        1
+      ],
+      "abstained": false,
+      "needs_image": false,
+      "overlap": null,
+      "latency_ms": 76.69287700264249,
+      "chunk_ids": [
+        "2ec9bcdb2f7b32be5408",
+        "fa4a36cd4af14f47cb7c",
+        "2cb968e9e4cb7ee6b4b1",
+        "6b44c3a21ca60d64df4d",
+        "f039235d95c1fd6e9d50"
+      ]
+    },
+    {
+      "id": "earth-005",
+      "gold_page_ranks": [
+        1
+      ],
+      "abstained": false,
+      "needs_image": false,
+      "overlap": null,
+      "latency_ms": 77.82431699888548,
+      "chunk_ids": [
+        "fa4a36cd4af14f47cb7c",
+        "ffda7dd47152317d935a",
+        "09141fd6807c6477a707",
+        "507c53117f442d5f1dc0",
+        "2ec9bcdb2f7b32be5408"
+      ]
+    },
+    {
+      "id": "earth-006",
+      "gold_page_ranks": [
+        1,
+        2
+      ],
+      "abstained": false,
+      "needs_image": false,
+      "overlap": null,
+      "latency_ms": 98.14438699686434,
+      "chunk_ids": [
+        "1d9c926b72ec5be728bc",
+        "0b8ef3c02a344e76e97c",
+        "c02add2ef6a789dfcdf1",
+        "55f5d15cc7f97db7f183",
+        "7d7429d319e1e1d96af1"
+      ]
+    },
+    {
+      "id": "earth-007",
+      "gold_page_ranks": [
+        1
+      ],
+      "abstained": false,
+      "needs_image": false,
+      "overlap": null,
+      "latency_ms": 81.67234000575263,
+      "chunk_ids": [
+        "969c1d15fca9b7b03ac7",
+        "d50e1615e824e967fbee",
+        "7d57ea7deb00b1af3191",
+        "12d82cb01fa69ec4e65e",
+        "feea82c62b771afd7516"
+      ]
+    },
+    {
+      "id": "earth-012",
+      "gold_page_ranks": [
+        1
+      ],
+      "abstained": false,
+      "needs_image": false,
+      "overlap": null,
+      "latency_ms": 81.99712099303724,
+      "chunk_ids": [
+        "4a71da719d31f35cb952",
+        "5dd24eb7304425a469d6",
+        "2a93225a3036ac4414de",
+        "feae6994e46168a195b2",
+        "d35d4594bad01eb0bccc"
+      ]
+    },
+    {
+      "id": "earth-014",
+      "gold_page_ranks": [
+        1
+      ],
+      "abstained": false,
+      "needs_image": false,
+      "overlap": null,
+      "latency_ms": 79.50668500416214,
+      "chunk_ids": [
+        "614eb1f44eebb6b18b8b",
+        "38322355fca245f832b1",
+        "4471b82eddb12ad93bfb",
+        "57d74af805949e40383d",
+        "feae6994e46168a195b2"
+      ]
+    },
+    {
+      "id": "earth-015",
+      "gold_page_ranks": [
+        1
+      ],
+      "abstained": false,
+      "needs_image": false,
+      "overlap": null,
+      "latency_ms": 74.62334500451107,
+      "chunk_ids": [
+        "6de366a1e59e28f5a949",
+        "0273a45c5914e2dadfe4",
+        "a34ba9c6f95b2567633e",
+        "10a274d473fb04f43fba",
+        "f03b2980cf792475d496"
+      ]
+    },
+    {
+      "id": "earth-016",
+      "gold_page_ranks": [
+        1
+      ],
+      "abstained": false,
+      "needs_image": false,
+      "overlap": null,
+      "latency_ms": 85.49472400045488,
+      "chunk_ids": [
+        "fd9e108997fcea5948b9",
+        "0220a2612741057b4ac1",
+        "7c8bead26e54663a9e98",
+        "ca8b83bfe3dd0f4fed00",
+        "c02add2ef6a789dfcdf1"
+      ]
+    },
+    {
+      "id": "earth-018",
+      "gold_page_ranks": [
+        1
+      ],
+      "abstained": false,
+      "needs_image": false,
+      "overlap": null,
+      "latency_ms": 82.95257900317665,
+      "chunk_ids": [
+        "ba8d40078c7d4ef18b21",
+        "8eaeab0c0c5d78d11b2d",
+        "25f539817397f69b4e51",
+        "d7c7beaaa774f491534a",
+        "4f9744ddd878b2554175"
+      ]
+    },
+    {
+      "id": "earth-019",
+      "gold_page_ranks": [
+        1
+      ],
+      "abstained": false,
+      "needs_image": false,
+      "overlap": null,
+      "latency_ms": 100.0426239988883,
+      "chunk_ids": [
+        "5311b11083a67b607828",
+        "fa4a36cd4af14f47cb7c",
+        "f039235d95c1fd6e9d50",
+        "f61d6fb370d9f756b6cb",
+        "fd9e108997fcea5948b9"
+      ]
+    },
+    {
+      "id": "earth-020",
+      "gold_page_ranks": [
+        1
+      ],
+      "abstained": false,
+      "needs_image": false,
+      "overlap": null,
+      "latency_ms": 74.90861300175311,
+      "chunk_ids": [
+        "f039235d95c1fd6e9d50",
+        "0d667d30c5a885a40511",
+        "feae6994e46168a195b2",
+        "2630a29d52dabb6f47bd",
+        "b0f02d8be87219ceaed4"
+      ]
+    },
+    {
+      "id": "earth-021",
+      "gold_page_ranks": [
+        1
+      ],
+      "abstained": false,
+      "needs_image": false,
+      "overlap": null,
+      "latency_ms": 95.82351500284858,
+      "chunk_ids": [
+        "92493dbbaa051f78de98",
+        "d770343b74f6c6a901f0",
+        "7675e3c5c799e1c0382a",
+        "894705344199e2d65626",
+        "61ddc69e77253e51fc07"
+      ]
+    },
+    {
+      "id": "earth-022",
+      "gold_page_ranks": [
+        1,
+        2
+      ],
+      "abstained": false,
+      "needs_image": false,
+      "overlap": null,
+      "latency_ms": 76.72335299866972,
+      "chunk_ids": [
+        "dd09c8946c85d69e40c7",
+        "31de3ec3b6073d4f5115",
+        "b0f02d8be87219ceaed4",
+        "387fcb923c81102673aa",
+        "6019fab33fc3a2e2af5c"
+      ]
+    },
+    {
+      "id": "earth-023",
+      "gold_page_ranks": [
+        1
+      ],
+      "abstained": false,
+      "needs_image": false,
+      "overlap": null,
+      "latency_ms": 77.39522500196472,
+      "chunk_ids": [
+        "feae6994e46168a195b2",
+        "b0f02d8be87219ceaed4",
+        "b8a6a33f8b9532a7b6f4",
+        "4a71da719d31f35cb952",
+        "feaa39cc14b03c77cb23"
+      ]
+    },
+    {
+      "id": "earth-026",
+      "gold_page_ranks": [
+        1
+      ],
+      "abstained": false,
+      "needs_image": false,
+      "overlap": null,
+      "latency_ms": 82.52825000090525,
+      "chunk_ids": [
+        "2656e329353f874ea979",
+        "23dbc263089afc922bdd",
+        "b03a4bf163eb28bfb41f",
+        "981c47f6bc096433844e",
+        "f03b2980cf792475d496"
+      ]
+    },
+    {
+      "id": "earth-027",
+      "gold_page_ranks": [
+        1
+      ],
+      "abstained": false,
+      "needs_image": false,
+      "overlap": null,
+      "latency_ms": 119.87342000065837,
+      "chunk_ids": [
+        "b81092e0c636fa14652b",
+        "61ddc69e77253e51fc07",
+        "2229f307dfbbe33193da",
+        "b7ceca73e953325997e1",
+        "e7f9a45ef1fe778b3d58"
+      ]
+    },
+    {
+      "id": "earth-028",
+      "gold_page_ranks": [
+        1
+      ],
+      "abstained": false,
+      "needs_image": false,
+      "overlap": null,
+      "latency_ms": 115.74201100302162,
+      "chunk_ids": [
+        "888593a7f4d74f00abcd",
+        "9ef098d4844a4316d74d",
+        "c02add2ef6a789dfcdf1",
+        "38322355fca245f832b1",
+        "55f5d15cc7f97db7f183"
+      ]
+    },
+    {
+      "id": "earth-030",
+      "gold_page_ranks": [
+        1
+      ],
+      "abstained": false,
+      "needs_image": false,
+      "overlap": null,
+      "latency_ms": 85.46304400078952,
+      "chunk_ids": [
+        "a70b4bd897940b619240",
+        "19d5279f314524d93d2d",
+        "9176c1046791fdaca5d8",
+        "84f9be06c8fd050c1966",
+        "003b0a4a56b60503a8e7"
+      ]
+    },
+    {
+      "id": "earth-035",
+      "gold_page_ranks": [
+        3,
+        1
+      ],
+      "abstained": false,
+      "needs_image": false,
+      "overlap": null,
+      "latency_ms": 75.94511700153816,
+      "chunk_ids": [
+        "aee67288dec3da09c0ee",
+        "64ad5b8120c0cefbde8c",
+        "a011ed9361e3a1351d0e",
+        "950526356623e7fc6762",
+        "a58c4331685e866d8bde"
+      ]
+    },
+    {
+      "id": "earth-040",
+      "gold_page_ranks": [
+        2
+      ],
+      "abstained": false,
+      "needs_image": false,
+      "overlap": null,
+      "latency_ms": 121.39693600329338,
+      "chunk_ids": [
+        "639128ba615e7d0e6d22",
+        "54b466dd14351948e644",
+        "dc70081faa294f86b116",
+        "af22b9568d7b962c7a44",
+        "d461897b15c31fcbf98e"
+      ]
+    },
+    {
+      "id": "gal-001",
+      "gold_page_ranks": [
+        1
+      ],
+      "abstained": false,
+      "needs_image": false,
+      "overlap": null,
+      "latency_ms": 81.00312000169652,
+      "chunk_ids": [
+        "e6b8829d4baadc5422cb",
+        "51f5641e721108a3a362",
+        "60f75059b2d9af72fe4b",
+        "6eb6c01ad7d2853de21a",
+        "15dcd19d6b83d130919b"
+      ]
+    },
+    {
+      "id": "gal-003",
+      "gold_page_ranks": [
+        2
+      ],
+      "abstained": false,
+      "needs_image": false,
+      "overlap": null,
+      "latency_ms": 70.23234399821376,
+      "chunk_ids": [
+        "a268cdcd38f1f0ce13c3",
+        "b9178757af976d0df4c6",
+        "741a7e9eec24576ab85b",
+        "536d29b999bf858fb327",
+        "cf4dd849efad4a8337ab"
+      ]
+    },
+    {
+      "id": "gal-004",
+      "gold_page_ranks": [
+        1
+      ],
+      "abstained": false,
+      "needs_image": false,
+      "overlap": null,
+      "latency_ms": 80.48723400133895,
+      "chunk_ids": [
+        "65a73bdabaf523c9eabd",
+        "cf1e32547b81298cd86c",
+        "028edc97685479696073",
+        "d69fd3ef2a20fb08c7d9",
+        "42824f6ccd46a4e2fbf0"
+      ]
+    },
+    {
+      "id": "gal-007",
+      "gold_page_ranks": [
+        2,
+        1
+      ],
+      "abstained": false,
+      "needs_image": false,
+      "overlap": null,
+      "latency_ms": 99.73472000274342,
+      "chunk_ids": [
+        "9260cd8853dd039ad8cf",
+        "70922bfd56b970d4ee0f",
+        "64ad5b8120c0cefbde8c",
+        "741a7e9eec24576ab85b",
+        "caaf0e0a1f8a8fb30c58"
+      ]
+    },
+    {
+      "id": "gal-008",
+      "gold_page_ranks": [
+        1
+      ],
+      "abstained": false,
+      "needs_image": false,
+      "overlap": null,
+      "latency_ms": 91.91356800147332,
+      "chunk_ids": [
+        "950526356623e7fc6762",
+        "ba02db7f6e3b60d92dcf",
+        "64365e25e6a758e0ad14",
+        "0fe049150e5e3b7b6255",
+        "fef0042b16c2b6775bd1"
+      ]
+    },
+    {
+      "id": "gal-010",
+      "gold_page_ranks": [
+        1
+      ],
+      "abstained": false,
+      "needs_image": false,
+      "overlap": null,
+      "latency_ms": 111.70983800548129,
+      "chunk_ids": [
+        "42824f6ccd46a4e2fbf0",
+        "29a02f0cb70fce20a427",
+        "9834d5f645001c836b15",
+        "d69fd3ef2a20fb08c7d9",
+        "70922bfd56b970d4ee0f"
+      ]
+    },
+    {
+      "id": "gal-012",
+      "gold_page_ranks": [
+        1
+      ],
+      "abstained": false,
+      "needs_image": false,
+      "overlap": null,
+      "latency_ms": 74.91305899748113,
+      "chunk_ids": [
+        "77267fbac596ca04fc9b",
+        "66248643cfd372ce3bc2",
+        "113148758a2d062eb192",
+        "df66a3b099df331796a2",
+        "fef0042b16c2b6775bd1"
+      ]
+    },
+    {
+      "id": "gal-014",
+      "gold_page_ranks": [
+        1
+      ],
+      "abstained": false,
+      "needs_image": false,
+      "overlap": null,
+      "latency_ms": 72.5493270001607,
+      "chunk_ids": [
+        "f78d8fa4f5d4457f8d1c",
+        "a34ba9c6f95b2567633e",
+        "5c25e6bd5312b50fa056",
+        "80e5c65049a5d71d123a",
+        "f2b3ae66edf58a958a4a"
+      ]
+    },
+    {
+      "id": "gal-018",
+      "gold_page_ranks": [
+        1
+      ],
+      "abstained": false,
+      "needs_image": false,
+      "overlap": null,
+      "latency_ms": 74.86159200198017,
+      "chunk_ids": [
+        "e61875ca32489a62b16f",
+        "c2de9fffff8d23fa92f0",
+        "3c3c77a3b3bda8443c27",
+        "68f50f7dac0e9a8e692f",
+        "21f71ad79900f615bd48"
+      ]
+    },
+    {
+      "id": "gal-019",
+      "gold_page_ranks": [
+        1
+      ],
+      "abstained": false,
+      "needs_image": false,
+      "overlap": null,
+      "latency_ms": 73.06872600020142,
+      "chunk_ids": [
+        "51f5641e721108a3a362",
+        "113148758a2d062eb192",
+        "b96d629c486de5006dd5",
+        "98e042b00c702dc6329c",
+        "256c0aeccd00f01c4f6f"
+      ]
+    },
+    {
+      "id": "gal-020",
+      "gold_page_ranks": [
+        1
+      ],
+      "abstained": false,
+      "needs_image": false,
+      "overlap": null,
+      "latency_ms": 78.09491600346519,
+      "chunk_ids": [
+        "fef0042b16c2b6775bd1",
+        "7e06594929114e2f0995",
+        "51f5641e721108a3a362",
+        "6752ae3be7254581de6d",
+        "cf4dd849efad4a8337ab"
+      ]
+    },
+    {
+      "id": "gal-022",
+      "gold_page_ranks": [
+        1
+      ],
+      "abstained": false,
+      "needs_image": false,
+      "overlap": null,
+      "latency_ms": 76.45507599954726,
+      "chunk_ids": [
+        "bdf6d81bbd6149f8507a",
+        "028edc97685479696073",
+        "e6b8829d4baadc5422cb",
+        "15dcd19d6b83d130919b",
+        "c2de9fffff8d23fa92f0"
+      ]
+    },
+    {
+      "id": "gal-023",
+      "gold_page_ranks": [
+        1
+      ],
+      "abstained": false,
+      "needs_image": false,
+      "overlap": null,
+      "latency_ms": 83.98989499983145,
+      "chunk_ids": [
+        "dd0e51faed70c9089386",
+        "f95cbe249022307c58d0",
+        "b204c5dfb6cf618342ec",
+        "768bfb0f11344fead35a",
+        "6c745163854399b42c03"
+      ]
+    },
+    {
+      "id": "gal-025",
+      "gold_page_ranks": [
+        1
+      ],
+      "abstained": false,
+      "needs_image": false,
+      "overlap": null,
+      "latency_ms": 74.79982999939239,
+      "chunk_ids": [
+        "3b091cf6aad45bdb60c2",
+        "8bcf82d9e74cd9d7ad87",
+        "d88ea16d46df001d9f9a",
+        "9834d5f645001c836b15",
+        "e6b8829d4baadc5422cb"
+      ]
+    },
+    {
+      "id": "hst-007",
+      "gold_page_ranks": [
+        1
+      ],
+      "abstained": false,
+      "needs_image": false,
+      "overlap": null,
+      "latency_ms": 72.77999199868646,
+      "chunk_ids": [
+        "c93b8974a3100afcd25a",
+        "3f3510fada844e88c494",
+        "ca8b83bfe3dd0f4fed00",
+        "ce5ea01d39b29e506869",
+        "ab408bf027c7a2ad7fb0"
+      ]
+    },
+    {
+      "id": "hst-008",
+      "gold_page_ranks": [
+        1
+      ],
+      "abstained": false,
+      "needs_image": false,
+      "overlap": null,
+      "latency_ms": 78.07679200050188,
+      "chunk_ids": [
+        "80469c43b6a40e27b64c",
+        "884322bcb1b21ce79cb0",
+        "af631d550bddeae51a7f",
+        "83616cda250070964bc0",
+        "800a871ea412e2a6b83c"
+      ]
+    },
+    {
+      "id": "hst-009",
+      "gold_page_ranks": [
+        1
+      ],
+      "abstained": false,
+      "needs_image": false,
+      "overlap": null,
+      "latency_ms": 136.48947200272232,
+      "chunk_ids": [
+        "f95cbe249022307c58d0",
+        "3b091cf6aad45bdb60c2",
+        "bbfcfeb87238539d7cd1",
+        "66248643cfd372ce3bc2",
+        "83616cda250070964bc0"
+      ]
+    },
+    {
+      "id": "hst-010",
+      "gold_page_ranks": [
+        1
+      ],
+      "abstained": false,
+      "needs_image": false,
+      "overlap": null,
+      "latency_ms": 129.75243200344266,
+      "chunk_ids": [
+        "d192e4e01fe7cd3be00d",
+        "c79a06fe6281d8016309",
+        "d461897b15c31fcbf98e",
+        "e53e8ef4ec0bebcac46c",
+        "7e5a68df532f4610ac1e"
+      ]
+    },
+    {
+      "id": "hst-011",
+      "gold_page_ranks": [
+        1
+      ],
+      "abstained": false,
+      "needs_image": false,
+      "overlap": null,
+      "latency_ms": 76.44000399886863,
+      "chunk_ids": [
+        "6a10f26dd6b029f46568",
+        "bbfcfeb87238539d7cd1",
+        "2afca0e3ed69f0d47d6c",
+        "d461897b15c31fcbf98e",
+        "c98e672ef75281bf1624"
+      ]
+    },
+    {
+      "id": "hst-012",
+      "gold_page_ranks": [
+        1
+      ],
+      "abstained": false,
+      "needs_image": false,
+      "overlap": null,
+      "latency_ms": 105.36059999867575,
+      "chunk_ids": [
+        "11d71a4a22ae22f3e5b5",
+        "d67dd76079e9e879ff5e",
+        "4ad9ef7445e9afb485a9",
+        "d0498c2af2e1685fe9c2",
+        "950526356623e7fc6762"
+      ]
+    }
+  ]
+}

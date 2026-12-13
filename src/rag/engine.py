@@ -19,7 +19,7 @@ from pathlib import Path
 
 import duckdb
 
-from src.rag.ranking import BM25, fuse
+from src.rag.ranking import BM25, fuse, terms
 
 ROOT = Path(__file__).resolve().parents[2]
 DATA_DIR = ROOT / "data"
@@ -912,6 +912,21 @@ def _lexicon(con: duckdb.DuckDBPyConnection) -> BM25:
     return _LEXICON[1]
 
 
+def should_abstain(question: str, candidates: list[Hit]) -> bool:
+    """Conservative evidence floor for the first three distinct fused results."""
+    if not candidates:
+        return True
+    words = {w for w in terms(question) if len(w) >= 4 and w not in _STOP}
+    top = candidates[:3]
+    coverage = 0.0
+    for hit in top:
+        body = hit.chunk_text.partition("\n")[2] if hit.chunk_text.startswith("[") else hit.chunk_text
+        fraction = len(words.intersection(terms(body))) / max(1, len(words))
+        coverage = max(coverage, fraction)
+    cosine = max(h.similarity for h in top)
+    return 0.8 * cosine + 0.2 * coverage < 0.60
+
+
 def retrieve(question: str, k: int = 8) -> list[Hit]:
     if not DB_PATH.exists():
         raise FileNotFoundError("No index yet. Run: python -m src.rag index")
@@ -944,6 +959,9 @@ def retrieve(question: str, k: int = 8) -> list[Hit]:
             return sum(phrase in body for phrase in phrases)
 
         candidates[:3] = sorted(candidates[:3], key=matched, reverse=True)
+    # Exact identifier matches remain useful even when the wording is unrelated.
+    if not (required and exact) and should_abstain(question, candidates):
+        return []
     return candidates[:k]
 
 

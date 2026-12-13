@@ -131,3 +131,63 @@ class BatteryTest(unittest.TestCase):
             self.assertEqual(report["by_doc"][CASE.doc]["n"], 1)
             self.assertEqual(report["by_type"][CASE.type]["mrr"], 0)
             self.assertEqual(report["queries"][0]["gold_page_ranks"], [None, None])
+
+
+class AbstentionTest(unittest.TestCase):
+    missing = Case("absent", "Is the answer here?", None, (), None, "unanswerable", "dev",
+                   needs_image=True, overlap="low")
+
+    def test_wrong_rejection_counts_as_a_miss_even_with_a_matching_rank(self):
+        rows = [
+            Observation(CASE, (1, 2), 1, ()),
+            Observation(CASE, (1, 2), 1, (), abstained=True),
+            Observation(self.missing, (), 1, (), abstained=True),
+            Observation(self.missing, (), 1, ("wrong",)),
+            Observation(self.missing, (), 1, ("wrong",)),
+        ]
+        result = metrics(rows, 5)
+        for key in ("hit@1", "hit@3", "hit@5", "mrr", "recall@5",
+                    "abstention_precision", "false_abstain_rate"):
+            self.assertEqual(result[key], 0.5, key)
+        self.assertEqual(result["abstention_recall"], 1/3)
+        self.assertEqual(result["abstention_f1"], 0.4)
+
+    def test_undefined_denominators_are_null(self):
+        unknown = metrics([Observation(self.missing, (), 1, (), True)], 5)
+        self.assertIsNone(unknown["mrr"])
+        self.assertIsNone(unknown["false_abstain_rate"])
+        self.assertEqual(unknown["abstention_f1"], 1)
+        known = metrics([Observation(CASE, (1, 2), 1, ())], 5)
+        self.assertIsNone(known["abstention_precision"])
+        self.assertIsNone(known["abstention_recall"])
+        self.assertIsNone(known["abstention_f1"])
+
+    def test_schema_rejects_inconsistent_gold(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "unknown.jsonl"
+            for fields in ({"doc": "a.pdf"}, {"gold_pages": [1]}, {"type": "factual"}):
+                path.write_text(json.dumps(dict(vars(self.missing), **fields)))
+                with self.assertRaises(ValueError):
+                    load_cases(path, "dev")
+
+    def test_mixed_cli_scores_retrieval_without_passing_reference_metadata(self):
+        manifest = {"model_name": "fixture", "chunk_count": 1,
+                    "files_indexed": [{"path": "data/a.pdf"}]}
+        with tempfile.TemporaryDirectory() as tmp, chdir(tmp):
+            path = Path("mixed.jsonl")
+            path.write_text("\n".join(json.dumps(vars(c)) for c in (CASE, self.missing)))
+            with (
+                patch.object(engine, "DB_PATH", path),
+                patch.object(engine, "stored_chunk_count", return_value=1),
+                patch.object(engine, "read_manifest", return_value=manifest),
+                patch.object(engine, "retrieve", side_effect=[[], [hit("p. 7")], []]) as search,
+                patch("sys.argv", ["rag", "eval", "--set", str(path), "--label", "mixed"]),
+                redirect_stdout(StringIO()) as out,
+            ):
+                main()
+            search.assert_called_with(self.missing.question, k=5)
+            report = json.loads(Path("eval/results/mixed.json").read_text())
+            self.assertTrue(report["queries"][1]["abstained"])
+            self.assertEqual(report["overall"]["hit@1"], 1)
+            self.assertEqual(report["overall"]["abstention_f1"], 1)
+            self.assertIn("false_abstain_rate", out.getvalue())

@@ -32,3 +32,12 @@ class RankingTest(unittest.TestCase):
         self.assertEqual(parts[1][0], "p. 7 caption")
         self.assertIn("A caption.", parts[1][1])
         self.assertIn("Artist", parts[-1][1])
+
+    def test_abstention_uses_evidence_without_source_headers(self):
+        from src.rag.engine import should_abstain
+
+        weak = Hit("a", "file.pdf", "pdf", "p. 1", "[pdf] comet.pdf | p. 1\nother words", 0.62)
+        strong = Hit("b", "b.pdf", "pdf", "p. 9", "comet orbit", 0.62)
+        self.assertTrue(should_abstain("Comet orbit", []))
+        self.assertTrue(should_abstain("Comet orbit", [weak]))
+        self.assertFalse(should_abstain("Comet orbit", [weak, strong]))

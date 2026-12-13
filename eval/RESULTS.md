@@ -129,6 +129,8 @@ Same environment, v1 labels, query order within splits and warm-up as above. Eac
 | [Page images](results/images.json) | heldout | 95.00% | 100.00% | 100.00% | 0.9708 | 98.75% | 84.83 / 98.67 | `.venv/bin/python -m src.rag eval --split all --label images` |
 | [Compact terminal](results/terminal.json) | dev | 95.00% | 100.00% | 100.00% | 0.9750 | 100.00% | 81.96 / 297.46 | `.venv/bin/python -m src.rag eval --split all --label terminal` |
 | [Compact terminal](results/terminal.json) | heldout | 95.00% | 100.00% | 100.00% | 0.9708 | 98.75% | 79.65 / 217.83 | `.venv/bin/python -m src.rag eval --split all --label terminal` |
+| [Retrieval abstention](results/abstention-dev.json) | dev | 95.00% | 100.00% | 100.00% | 0.9750 | 100.00% | 80.75 / 121.40 | `.venv/bin/python -m src.rag eval --split dev --label abstention-dev` |
+| [Retrieval abstention](results/abstention-heldout.json) | heldout | 95.00% | 100.00% | 100.00% | 0.9708 | 98.75% | 81.01 / 180.48 | `.venv/bin/python -m src.rag eval --split heldout --label abstention-heldout` |
 <!-- eval rows -->
 
 Rebuilt with `time .venv/bin/python -m src.rag index --data data/raw` before the reliability row. This took 1m38.536s for 459 chunks. The new index stores SHA-256 fingerprints and authoritative metadata inside the database. `.venv/bin/python -m unittest tests.test_rag_index tests.test_rag_eval tests.test_rag_cite tests.test_rag_draft` passed 96 tests including failure injection, same-length input replacement and FIFO eviction.
@@ -195,3 +197,47 @@ for page in ("68", "83"):
     print(page, [(im.page, len(im.jpeg)) for im in page_images([anchor], 1)])
 PY
 ```
+
+### Retrieval abstention
+
+The decision is shared by the terminal and the evaluator. It happens after page fusion, before the requested depth is sliced. The rule in `grep -A17 -n '^def should_abstain' src/rag/engine.py` declines empty candidate lists or a score below 0.60. Score = 0.8 × best cosine + 0.2 × best query term coverage over the leading three distinct results. Each maximum is independent. Coverage excludes index headers and short or common words. Required identifier matches bypass the threshold. This is a heuristic for the current embedder. A strong topic match can still lack the requested fact.
+
+Selection used only the original dev questions. The command below was run on the terminal commit before adding the threshold. The weakest best cosine was 0.6917 and the lowest best term coverage was 0.2222. The weights favor semantics with a small reward for overlap. The threshold leaves a margin below observed dev scores. No unanswerable examples were available to optimize a precision/recall tradeoff. The independent hard set was never opened.
+
+```bash
+.venv/bin/python - <<'PY'
+from pathlib import Path
+from src.rag import engine
+from src.rag.ranking import terms
+from src.rag.evaluation import load_cases
+import tempfile
+def signals(q,hits):
+    words = {w for w in terms(q) if len(w)>=4 and w not in engine._STOP}
+    overlap = [len(words.intersection(terms(h.chunk_text.partition("\n")[2] or h.chunk_text)))/max(1,len(words)) for h in hits]
+    return max(h.similarity for h in hits), max(overlap)
+with tempfile.TemporaryDirectory() as tmp:
+    engine.INDEX_DIR = Path(tmp)
+    pairs = [(*signals(c.question,engine.retrieve(c.question,k=5)[:3]), c.id) for c in load_cases(Path("eval/nasa_v1.jsonl"), "dev")]
+    print("minimum cosine and lexical coverage", min(x for x,y,_ in pairs), min(y for x,y,_ in pairs))
+    print("by cosine", sorted(pairs)[:7])
+    print("by overlap", sorted(pairs,key=lambda p:p[1])[:7])
+PY
+```
+
+An abstention returns no hits. The JSON records the decision for each query. Hit, MRR and page recall average over answerable questions with zero credit for rejected questions. Abstention precision divides correct rejections by all rejections. Recall divides correct rejections by all unanswerables. F1 is twice correct rejections divided by the sum of actual unanswerables and predicted rejections. False-abstain rate divides rejected answerable questions by all answerable questions. Undefined ratios are null. Follow-up scores measure retrieval using predicted history. A writer failing its citation checks is a different event.
+
+After freezing the rule, `.venv/bin/python -m src.rag ask 'zzzzqqq plumbers'` displayed insufficient evidence on the NASA index. `.venv/bin/python -m src.rag check` passed on the temporary example index. Mixed, all-positive and all-negative scoring cases are covered by `.venv/bin/python -m unittest tests.test_rag_eval tests.test_rag_ranking tests.test_rag_session`.
+
+**Frozen v1 outcome.** Neither split contains a labeled unanswerable. The [dev](results/abstention-dev.json) and [heldout](results/abstention-heldout.json) runs above each had 0 rejected out of 40 answerable items. False-abstain rate was 0% on each. Precision, recall and F1 for abstention are undefined. The heldout result was read only after accepting the rule on dev. Standalone ranking cleared all revised thresholds. Retrieval times exclude generation.
+
+| Change | Split | Hit@1 | Hit@3 | Hit@5 | MRR@5 | Median / p95 ms | Command |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | --- |
+| [Final resolved follow-ups](results/followups-final.json) | dev | 62.50% | 100.00% | 100.00% | 0.8125 | 97.24 / 113.52 | `.venv/bin/python -m src.rag eval --followups resolved --split all --label followups-final` |
+| [Final resolved follow-ups](results/followups-final.json) | heldout | 87.50% | 100.00% | 100.00% | 0.9375 | 99.10 / 165.23 | `.venv/bin/python -m src.rag eval --followups resolved --split all --label followups-final` |
+
+### Final checks
+
+- `.venv/bin/python -m unittest tests.test_investigate tests.test_reader tests.test_rag_{agent,chat,chunks,cite,draft,eval,images,index,options,ranking,session,view}` passed 196 tests.
+- `.venv/bin/python -m unittest discover -s tests` ran 214 with the same 5 notebook errors documented at baseline. Four need `sqlite_vec`, one needs `textual`, and an additional background worker logged a missing `mlx` import.
+- `.venv/bin/python -c "import sys,src.rag.investigate,src.rag.reader;print({'torch','sentence_transformers'} & sys.modules.keys())"` printed `set()`.
+- `git diff --exit-code 2e20912 -- src/notebook eval/nasa_v1.jsonl` was clean. Compare the [real CPU smoke](../docs-review/SMOKE.md) with these retrieval-only scores before drawing conclusions about answer quality.

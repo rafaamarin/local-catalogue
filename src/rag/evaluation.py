@@ -22,13 +22,15 @@ from src.rag.session import resolve, source_hint
 class Case:
     id: str
     question: str
-    doc: str
+    doc: str | None
     gold_pages: tuple[int, ...]
-    answer: str
+    answer: str | None
     type: str
     split: str
     conversation: str = ""
     turn: int = 0
+    needs_image: bool = False
+    overlap: str | float | bool | None = None
 
 
 @dataclass(frozen=True)
@@ -38,6 +40,7 @@ class Observation:
     ranks: tuple[int | None, ...]
     latency_ms: float
     chunk_ids: tuple[str, ...]
+    abstained: bool = False
 
 
 def _items(path: Path, followups: bool):
@@ -62,17 +65,23 @@ def load_cases(path: Path, split: str, followups: bool = False) -> list[Case]:
     for number, row in _items(path, followups):
         try:
             pages = row["gold_pages"]
-            if not isinstance(pages, list) or not pages or any(type(p) is not int or p < 1 for p in pages):
-                raise ValueError("gold_pages must be a nonempty list of positive integers")
+            if not isinstance(pages, list) or any(type(p) is not int or p < 1 for p in pages):
+                raise ValueError("gold_pages must be a list of positive integers")
             if len(set(pages)) != len(pages):
                 raise ValueError("duplicate gold page")
             row["gold_pages"] = tuple(pages)
             case = Case(**row)
-            fields = (case.id, case.question, case.doc, case.answer, case.type)
+            fields = (case.id, case.question, case.type)
             if not all(isinstance(s, str) and s.strip() for s in fields):
                 raise ValueError("expected nonempty text fields")
-            if case.split not in ("dev", "heldout") or Path(case.doc).name != case.doc:
-                raise ValueError("expected dev or heldout and a document filename")
+            if case.split not in ("dev", "heldout") or type(case.needs_image) is not bool:
+                raise ValueError("expected dev or heldout and a boolean needs_image")
+            if case.type == "unanswerable":
+                if case.doc is not None or pages or not isinstance(case.answer, (str, type(None))):
+                    raise ValueError("unanswerable needs null doc and empty gold_pages")
+            elif not (isinstance(case.doc, str) and case.doc.strip() and Path(case.doc).name == case.doc
+                      and pages and isinstance(case.answer, str) and case.answer.strip()):
+                raise ValueError("expected a document filename, gold pages and reference answer")
             if case.id in seen:
                 raise ValueError(f"duplicate id {case.id}")
             seen.add(case.id)
@@ -106,15 +115,32 @@ def page_ranks(case: Case, hits: list[engine.Hit]) -> tuple[int | None, ...]:
 
 def metrics(rows: list[Observation], k: int) -> dict:
     """Macro averages over questions. MRR and page recall are truncated at k."""
-    first = [min((r for r in row.ranks if r is not None), default=math.inf) for row in rows]
+    # Rank only answerable items. A rejected answerable item earns no credit.
+    answerable = [row for row in rows if row.case.doc is not None]
+    first = [math.inf if row.abstained else min(
+        (rank for rank in row.ranks if rank is not None), default=math.inf
+    ) for row in answerable]
     latencies = sorted(row.latency_ms for row in rows)
-    result: dict[str, int | float] = {"n": len(rows)}
+    n = len(answerable)
+    result: dict[str, float | int | None] = {"n": len(rows)}
     for cutoff in sorted({1, 3, 5, k}):
-        result[f"hit@{cutoff}"] = statistics.mean(rank <= cutoff for rank in first)
-    result["mrr"] = statistics.mean(1 / rank if rank <= k else 0 for rank in first)
-    result[f"recall@{k}"] = statistics.mean(
-        sum(rank is not None and rank <= k for rank in row.ranks) / len(row.ranks)
-        for row in rows
+        result[f"hit@{cutoff}"] = sum(rank <= cutoff for rank in first) / n if n else None
+    result["mrr"] = sum(1 / rank for rank in first if rank <= k) / n if n else None
+    result[f"recall@{k}"] = sum(
+        sum(rank is not None and rank <= k for rank in row.ranks) / len(row.case.gold_pages)
+        for row in answerable if not row.abstained
+    ) / n if n else None
+
+    rejected = sum(row.abstained for row in rows)
+    false = sum(row.abstained for row in answerable)
+    correct = rejected - false
+    unknown = len(rows) - n
+    result.update(
+        n_unanswerable=unknown, n_abstained=rejected,
+        abstention_precision=correct / rejected if rejected else None,
+        abstention_recall=correct / unknown if unknown else None,
+        abstention_f1=2 * correct / (rejected + unknown) if rejected + unknown else None,
+        false_abstain_rate=false / n if n else None,
     )
     result["median_ms"] = statistics.median(latencies)
     result["p95_ms"] = latencies[math.ceil(0.95 * len(rows)) - 1]
@@ -124,7 +150,7 @@ def metrics(rows: list[Observation], k: int) -> dict:
 def breakdown(rows: list[Observation], k: int, field: str) -> dict:
     groups: dict[str, list[Observation]] = {}
     for row in rows:
-        groups.setdefault(getattr(row.case, field), []).append(row)
+        groups.setdefault(getattr(row.case, field) or "(no document)", []).append(row)
     return {name: metrics(group, k) for name, group in sorted(groups.items())}
 
 
@@ -159,7 +185,7 @@ def measure(cases: list[Case], k: int, followups: str | None = None) -> list[Obs
                     history.append(Earlier(case.question, "", (), hint))
                     if case.turn == 1:
                         continue
-                rows.append(Observation(case, page_ranks(case, hits), ms, tuple(h.chunk_id for h in hits)))
+                rows.append(Observation(case, page_ranks(case, hits), ms, tuple(h.chunk_id for h in hits), not hits))
         finally:
             engine.INDEX_DIR, engine._QUERY_MEMORY = original
     return rows
@@ -175,7 +201,7 @@ def run_eval(path: Path, split: str, k: int, label: str | None, followups: str |
         raise FileNotFoundError("No index yet. Run: python -m src.rag index --data data/raw")
     manifest = engine.read_manifest()
     docs = Counter(Path(f["path"]).name for f in manifest["files_indexed"])
-    for doc in sorted({case.doc for case in cases}):
+    for doc in sorted({case.doc for case in cases if case.doc is not None}):
         if docs[doc] != 1:
             raise ValueError(f"Expected one indexed file named {doc}, found {docs[doc]}")
     if engine.stored_chunk_count() != manifest["chunk_count"]:
@@ -196,6 +222,9 @@ def run_eval(path: Path, split: str, k: int, label: str | None, followups: str |
             {
                 "id": row.case.id,
                 "gold_page_ranks": row.ranks,
+                "abstained": row.abstained,
+                "needs_image": row.case.needs_image,
+                "overlap": row.case.overlap,
                 "latency_ms": row.latency_ms,
                 "chunk_ids": row.chunk_ids,
             }
@@ -214,10 +243,19 @@ def run_eval(path: Path, split: str, k: int, label: str | None, followups: str |
     print(f"{path.name} · {split} · MRR at {k} · latency in ms")
     columns = list(report["overall"])[1:]
     print(f"{'group':<32} {'n':>5}", *(f"{key:>10}" for key in columns))
-    print(f"{'overall':<32} {len(rows):5}", *(f"{report['overall'][key]:10.4f}" for key in columns))
+
+    def show(name: str, group: dict) -> None:
+        values = []
+        for key in columns:
+            value = group[key]
+            cell = "-" if value is None else (str(value) if key.startswith("n_") else f"{value:.4f}")
+            values.append(cell.rjust(max(10, len(key))))
+        print(f"{name:<32} {group['n']:5}", *values)
+
+    show("overall", report["overall"])
     for section in ("by_split", "by_doc", "by_type"):
         if section in report:
             print(section)
             for name, group in report[section].items():
-                print(f"{name:<32} {group['n']:5}", *(f"{group[key]:10.4f}" for key in columns))
+                show(name, group)
     print(f"Wrote {output}")
