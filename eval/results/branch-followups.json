@@ -1,0 +1,14 @@
+{
+  "set": "nasa_followups_v1.jsonl",
+  "set_sha256": "ca011840231317117d6fbb4e337b9737b0725502103ab6a2e23df6de3e7e6432",
+  "model": "google/embeddinggemma-2",
+  "chunk_count": 646,
+  "split": "all",
+  "k": 5,
+  "depth": 5,
+  "overall": {"n":16,"hit@1":0.75,"hit@3":1.0,"hit@5":1.0,"mrr":0.875,"recall@5":1.0,"all_pages@5":1.0,"n_unanswerable":0,"n_abstained":0,"abstention_precision":null,"abstention_recall":null,"abstention_f1":null,"false_abstain_rate":0.0,"median_ms":103.89961950204452,"p95_ms":158.15831699728733},
+  "by_doc": {"earth_at_night_508.pdf":{"n":8,"hit@1":0.625,"hit@3":1.0,"hit@5":1.0,"mrr":0.8125,"recall@5":1.0,"all_pages@5":1.0,"n_unanswerable":0,"n_abstained":0,"abstention_precision":null,"abstention_recall":null,"abstention_f1":null,"false_abstain_rate":0.0,"median_ms":123.78506949971779,"p95_ms":158.15831699728733},"hst_overview_fact_sheet.pdf":{"n":2,"hit@1":1.0,"hit@3":1.0,"hit@5":1.0,"mrr":1.0,"recall@5":1.0,"all_pages@5":1.0,"n_unanswerable":0,"n_abstained":0,"abstention_precision":null,"abstention_recall":null,"abstention_f1":null,"false_abstain_rate":0.0,"median_ms":97.02074200322386,"p95_ms":102.92162300174823},"hubblefocusgalaxies.pdf":{"n":6,"hit@1":0.8333333333333334,"hit@3":1.0,"hit@5":1.0,"mrr":0.9166666666666666,"recall@5":1.0,"all_pages@5":1.0,"n_unanswerable":0,"n_abstained":0,"abstention_precision":null,"abstention_recall":null,"abstention_f1":null,"false_abstain_rate":0.0,"median_ms":99.74544600117952,"p95_ms":109.53225599951111}},
+  "by_type": {"followup":{"n":16,"hit@1":0.75,"hit@3":1.0,"hit@5":1.0,"mrr":0.875,"recall@5":1.0,"all_pages@5":1.0,"n_unanswerable":0,"n_abstained":0,"abstention_precision":null,"abstention_recall":null,"abstention_f1":null,"false_abstain_rate":0.0,"median_ms":103.89961950204452,"p95_ms":158.15831699728733}},
+  "by_split": {"dev":{"n":8,"hit@1":0.625,"hit@3":1.0,"hit@5":1.0,"mrr":0.8125,"recall@5":1.0,"all_pages@5":1.0,"n_unanswerable":0,"n_abstained":0,"abstention_precision":null,"abstention_recall":null,"abstention_f1":null,"false_abstain_rate":0.0,"median_ms":110.29788149971864,"p95_ms":150.31024900235934},"heldout":{"n":8,"hit@1":0.875,"hit@3":1.0,"hit@5":1.0,"mrr":0.9375,"recall@5":1.0,"all_pages@5":1.0,"n_unanswerable":0,"n_abstained":0,"abstention_precision":null,"abstention_recall":null,"abstention_f1":null,"false_abstain_rate":0.0,"median_ms":99.91655399790034,"p95_ms":158.15831699728733}},
+  "followups": "resolved"
+}

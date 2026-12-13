@@ -165,13 +165,14 @@ With the NASA files above in `data/raw/`, run from the repository root. Indexing
 export RAG_EMBED_MODEL=google/embeddinggemma-2
 .venv/bin/python -m src.rag index --data data/raw
 .venv/bin/python -m src.rag eval --set eval/nasa_v1.jsonl --split dev --k 5
+.venv/bin/python -m src.rag eval --set eval/nasa_hard_v1.jsonl --split dev --k 5
 ```
 
-The defaults are the NASA set, `dev` and a cutoff of five. Use `--label` to name the report in `eval/results/`. The CLI always reports hit@1, hit@3 and hit@5. It also reports hit rate, mean reciprocal rank and mean page recall at the requested cutoff. Use `--split heldout` or `--split all` only for frozen comparisons. See [the baseline and dataset contract](eval/RESULTS.md) and [the architecture review](docs-review/DIAGNOSIS.md).
+The defaults are the NASA set, `dev` and a cutoff of five. Use `--label` to name the report in `eval/results/`. The CLI always reports hit@1, hit@3 and hit@5. It also reports hit rate, mean reciprocal rank, mean page recall and the share of questions with all gold pages retrieved at the requested cutoff. Use `--split heldout` or `--split all` only for frozen comparisons. See [the baseline and dataset contract](eval/RESULTS.md) and [the architecture review](docs-review/DIAGNOSIS.md).
 
 ### Abstention and follow-ups
 
-Search can decline a question before a writer runs. The top fused candidates must offer enough semantic similarity or matching words. Exact identifier hits bypass that check. The rule is provisional. Positive examples can expose false abstentions, while rejection quality needs independent unanswerable questions.
+Search can decline a question before a writer runs. The top fused candidates must offer enough semantic similarity or matching words. Exact identifier hits bypass that check. The provisional rule improved abstention on the independent hard set and also rejected valid paraphrases on the original set. See the [measured tradeoff](eval/RESULTS.md#frozen-comparison) before relying on a negative result.
 
 For new sets, use JSON Lines with `id`, `question`, `doc`, `gold_pages`, `answer`, `type`, `split` and optional `needs_image` (boolean) and `overlap` (descriptive metadata). Set `doc` to null, `gold_pages` to an empty array and `type` to `unanswerable` together. Its answer can be null. Ranking metrics use answerable questions and count wrong abstentions as misses. Abstention precision, recall, F1 and false-abstain rate are reported separately. A dash or JSON null means the denominator is empty. The reference, document, metadata and pages never enter retrieval.
 
