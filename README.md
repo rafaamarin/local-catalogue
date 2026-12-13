@@ -123,11 +123,17 @@ Ollama listens on port 11434. `RAG_LLM_MODEL` is the tag you started the server 
 
 1. Split. Files become chunks with a path and a locator (`p. 12`, `rows:40-51`, `lines:1-12`).
 2. Embed. Recommended id: `google/embeddinggemma-2`. `RAG_EMBED_MODEL` runs through `transformers` on CPU, float32, text tower only, 768 numbers. Questions use the question-answering prefix (`task: question answering | query: `). Pages use the document prefix (`title: none | text: `). A snapshot already in the Hugging Face cache is used. Otherwise the first index downloads it.
-3. Search. DuckDB ranks chunks with an exact cosine scan. A second pass keeps rare tokens from the question, such as ids, filenames, and emails.
+3. Search. Reciprocal rank fusion combines DuckDB cosine and in-process BM25 rankings over distinct pages. Whole names can break close ties. Trace scores are cosine similarities.
 4. Read. For each hit, the tool loads that page plus the page on either side, up to 6,000 characters.
 5. Write. Those pages go to the local server. On Apple Silicon that server is `mlx-lm` started with `google/medgemma-2-E4B-it`. On Windows and Linux it is Ollama, llama.cpp, or vLLM started with that same model. A number guard drops any sentence whose figures are missing from the pages.
 
-Rebuild the index when the files change and when the embedding id changes. Chat currently keeps up to four turns in memory. It drops older turns when the formatted block exceeds 4,000 characters and loses the history on exit. Only follow-ups with fewer than four distinct content tokens reuse the previous question in search. Persistent sessions and configurable input and output budgets are planned. The current output limit applies to the writer alone. In chat, `/help` lists `/sources`, `/open N`, `/thread`, `/index`, and `/quit`.
+Rebuild the index when files or the embedding model change. Each rebuild validates the staged database and checks the input hashes before replacing the live database. Its embedded manifest is authoritative. The JSON copy is for inspection.
+
+## Local sessions
+
+Run `python -m src.rag chat --session research` to start or resume a named conversation. Without a name, chat prints a new ID. Use `/sessions` to list IDs and counts, `/new [NAME]` to start another, `/thread` to inspect the current prompt window and `/help` for other commands.
+
+Full questions, responses, citation IDs and short source excerpts persist as local plaintext in `rag_index/sessions.sqlite3`. Keep that directory private. A separate 12,000-character window selects recent turns for the writer. Set `RAG_HISTORY_CHARS` or `--history-chars` to adjust it. Zero excludes history from the prompt and resolution, while keeping the transcript on disk. Follow-ups reuse the topic question and an excerpt from the latest cited source. Earlier answers cannot supply numeric evidence.
 
 `check` indexes `data-example/` in a temporary directory. `investigate` and `read` filter a findings table under `data/processed/`. That table is not in the clone.
 

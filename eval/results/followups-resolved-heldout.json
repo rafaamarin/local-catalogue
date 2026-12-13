@@ -1,0 +1,178 @@
+{
+  "set": "nasa_followups_v1.jsonl",
+  "set_sha256": "ca011840231317117d6fbb4e337b9737b0725502103ab6a2e23df6de3e7e6432",
+  "model": "google/embeddinggemma-2",
+  "chunk_count": 646,
+  "split": "heldout",
+  "k": 5,
+  "depth": 5,
+  "overall": {
+    "n": 8,
+    "hit@1": 0.875,
+    "hit@3": 1,
+    "hit@5": 1,
+    "mrr": 0.9375,
+    "recall@5": 1.0,
+    "median_ms": 97.21752850055054,
+    "p95_ms": 302.47132800286636
+  },
+  "by_doc": {
+    "earth_at_night_508.pdf": {
+      "n": 4,
+      "hit@1": 1,
+      "hit@3": 1,
+      "hit@5": 1,
+      "mrr": 1.0,
+      "recall@5": 1.0,
+      "median_ms": 97.21752850055054,
+      "p95_ms": 134.38656799917226
+    },
+    "hst_overview_fact_sheet.pdf": {
+      "n": 1,
+      "hit@1": 1,
+      "hit@3": 1,
+      "hit@5": 1,
+      "mrr": 1.0,
+      "recall@5": 1.0,
+      "median_ms": 302.47132800286636,
+      "p95_ms": 302.47132800286636
+    },
+    "hubblefocusgalaxies.pdf": {
+      "n": 3,
+      "hit@1": 0.6666666666666666,
+      "hit@3": 1,
+      "hit@5": 1,
+      "mrr": 0.8333333333333334,
+      "recall@5": 1.0,
+      "median_ms": 93.89889100202709,
+      "p95_ms": 131.88435700067203
+    }
+  },
+  "by_type": {
+    "followup": {
+      "n": 8,
+      "hit@1": 0.875,
+      "hit@3": 1,
+      "hit@5": 1,
+      "mrr": 0.9375,
+      "recall@5": 1.0,
+      "median_ms": 97.21752850055054,
+      "p95_ms": 302.47132800286636
+    }
+  },
+  "queries": [
+    {
+      "id": "dialog-01-2",
+      "gold_page_ranks": [
+        1
+      ],
+      "latency_ms": 97.10429400001885,
+      "chunk_ids": [
+        "f039235d95c1fd6e9d50",
+        "0d58a53b9fad44c80b7c",
+        "d7c7beaaa774f491534a",
+        "ba8d40078c7d4ef18b21",
+        "0d667d30c5a885a40511"
+      ]
+    },
+    {
+      "id": "dialog-01-3",
+      "gold_page_ranks": [
+        1
+      ],
+      "latency_ms": 96.05009200095083,
+      "chunk_ids": [
+        "f039235d95c1fd6e9d50",
+        "d7c7beaaa774f491534a",
+        "fa4a36cd4af14f47cb7c",
+        "0d667d30c5a885a40511",
+        "5311b11083a67b607828"
+      ]
+    },
+    {
+      "id": "dialog-05-2",
+      "gold_page_ranks": [
+        1
+      ],
+      "latency_ms": 134.38656799917226,
+      "chunk_ids": [
+        "fd9e108997fcea5948b9",
+        "0220a2612741057b4ac1",
+        "0273a45c5914e2dadfe4",
+        "614eb1f44eebb6b18b8b",
+        "7c8bead26e54663a9e98"
+      ]
+    },
+    {
+      "id": "dialog-06-2",
+      "gold_page_ranks": [
+        1
+      ],
+      "latency_ms": 97.33076300108223,
+      "chunk_ids": [
+        "92493dbbaa051f78de98",
+        "894705344199e2d65626",
+        "d770343b74f6c6a901f0",
+        "b13ddebb26cf8e3f9f81",
+        "b81092e0c636fa14652b"
+      ]
+    },
+    {
+      "id": "dialog-07-2",
+      "gold_page_ranks": [
+        1
+      ],
+      "latency_ms": 87.38634600013029,
+      "chunk_ids": [
+        "bdd8dde921f9c4c792e1",
+        "d515a0db8c91c7f99ec4",
+        "afc5f18123049187c1a0",
+        "a268cdcd38f1f0ce13c3",
+        "dd0e51faed70c9089386"
+      ]
+    },
+    {
+      "id": "dialog-08-2",
+      "gold_page_ranks": [
+        1
+      ],
+      "latency_ms": 93.89889100202709,
+      "chunk_ids": [
+        "4878a52fa51f8836d3a7",
+        "d69fd3ef2a20fb08c7d9",
+        "46413c89de80ae98ed27",
+        "7065edf88b907f2b5f58",
+        "b5bf85c3d489745df0ce"
+      ]
+    },
+    {
+      "id": "dialog-08-3",
+      "gold_page_ranks": [
+        2
+      ],
+      "latency_ms": 131.88435700067203,
+      "chunk_ids": [
+        "4878a52fa51f8836d3a7",
+        "d06e15e0744e01046ced",
+        "d69fd3ef2a20fb08c7d9",
+        "7065edf88b907f2b5f58",
+        "46413c89de80ae98ed27"
+      ]
+    },
+    {
+      "id": "dialog-11-2",
+      "gold_page_ranks": [
+        1
+      ],
+      "latency_ms": 302.47132800286636,
+      "chunk_ids": [
+        "7a64c13df5b66c721897",
+        "2dd892b13234bd550b1c",
+        "c93b8974a3100afcd25a",
+        "3f3510fada844e88c494",
+        "7ce31f336da4a67e92d0"
+      ]
+    }
+  ],
+  "followups": "resolved"
+}

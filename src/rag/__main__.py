@@ -5,12 +5,12 @@ from __future__ import annotations
 import argparse
 import os
 import re
-from dataclasses import dataclass, field
 from pathlib import Path
 
 import httpx
 
-from src.rag.draft import Earlier, fit_turns, thread_text
+from src.rag.draft import Earlier, THREAD_CAP, thread_text
+from src.rag.session import Session, resolve, source_hint
 
 _COMPLETION_URL = "http://127.0.0.1:8080/v1/chat/completions"
 _CHAT_SUFFIX = "/chat/completions"
@@ -86,11 +86,6 @@ def _listed_model_id(body: object) -> str | None:
     return None
 
 
-@dataclass
-class Recall:
-    turns: list[Earlier] = field(default_factory=list)
-
-
 def completion_payload(system: str, user: str) -> dict:
     return {
         "model": completion_model(),
@@ -123,22 +118,10 @@ def complete_chat(system: str, user: str) -> str:
     return content
 
 
-def _remember(recall, question: str, answer: str, cited: tuple[str, ...]) -> None:
+def _remember(recall, question: str, answer: str, cited: tuple[str, ...], hint: str = "") -> None:
     if recall is None:
         return
-    recall.turns.append(Earlier(question, answer, cited))
-    recall.turns = fit_turns(recall.turns)
-
-
-def _search_query(question: str, recall) -> str:
-    """A short catalog line keeps the previous question in the search text."""
-    from src.rag.engine import content_tokens
-
-    if recall is None or not recall.turns:
-        return question
-    if len(content_tokens(question)) >= 4:
-        return question
-    return f"{recall.turns[-1].question} {question}"
+    recall.remember(Earlier(question, answer, cited, hint))
 
 
 def _cited_ids(paragraph: str, packed) -> tuple[str, ...]:
@@ -178,7 +161,7 @@ def _open_target(target: str) -> None:
     subprocess.run(["open", unquote(parsed.path)], check=True)
 
 
-def _chat() -> int:
+def _chat(name: str | None, budget: int) -> int:
     import importlib.util
     import sys
 
@@ -226,7 +209,11 @@ def _chat() -> int:
 
     color = terminal_color()
     set_enabled(color)
-    recall = Recall()
+    try:
+        recall = Session(root / "rag_index/sessions.sqlite3", name, budget)
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from None
+    write(f"Session · {recall.name}\n")
     try:
         return run_chat(
             lines(),
@@ -236,6 +223,8 @@ def _chat() -> int:
             reindex=reindex,
             opener=_open_target,
             thread=lambda: thread_text(recall.turns),
+            sessions=recall.listing,
+            new=recall.new,
         )
     finally:
         set_enabled(False)
@@ -303,8 +292,9 @@ def _catalog_turn(
     from src.rag.theme import color_scope, paint
 
     with color_scope(color):
-        hits = retrieve(_search_query(question, recall), k=8)
-        panel, grounded, language = panel_and_support(question, hits, color=color, root=root)
+        query = resolve(question, recall.turns if recall else [])
+        hits = retrieve(query, k=8)
+        panel, grounded, language = panel_and_support(query, hits, color=color, root=root)
         if not grounded:
             _remember(recall, question, INSUFFICIENT[language], ())
             traces = _cited_traces(trace_type, hits, root)
@@ -317,7 +307,7 @@ def _catalog_turn(
         # grounded only, at most four, weakest first. Nothing else is openable.
         packed = pack_hits(grounded)
         readings = catalog_readings(packed, file_chunks)
-        panel, _, language = panel_and_support(question, packed, color=color, root=root)
+        panel, _, language = panel_and_support(query, packed, color=color, root=root)
         traces = _cited_traces(trace_type, packed, root)
         corpus = "\n".join(reading.text for reading in readings)
         lines = read_lines(readings, root)
@@ -345,7 +335,9 @@ def _catalog_turn(
             note = f"The model did not answer ({exc.__class__.__name__}: {exc})."
             _remember(recall, question, note, ())
             return turn_type(shown(note, failed=True), traces)
-        _remember(recall, question, paragraph, _cited_ids(paragraph, packed))
+        cited = _cited_ids(paragraph, packed)
+        hint = next((source_hint(h) for h in packed if h.chunk_id in cited), "")
+        _remember(recall, question, paragraph, cited, hint)
         return turn_type(shown(paragraph), traces)
 
 
@@ -428,8 +420,12 @@ def main() -> None:
     chat_parser = sub.add_parser("chat", help="stay open: retrieve, then explain with the local model")
     chat_parser.add_argument("--guide", action="store_true", help="print the how-to and exit")
 
+    chat_parser.add_argument("--session", help="resume a named local conversation")
+    chat_parser.add_argument("--history-chars", type=int, default=os.getenv("RAG_HISTORY_CHARS", THREAD_CAP))
+
     evaluate = sub.add_parser("eval", help="measure PDF page retrieval without the writer")
-    evaluate.add_argument("--set", type=Path, default=Path("eval/nasa_v1.jsonl"))
+    evaluate.add_argument("--set", type=Path)
+    evaluate.add_argument("--followups", choices=("raw", "legacy", "resolved"))
     evaluate.add_argument("--k", type=int, default=5, help="MRR and recall cutoff (always fetch at least 5)")
     evaluate.add_argument("--split", choices=("dev", "heldout", "all"), default="dev")
     evaluate.add_argument("--label", help="result filename stem under eval/results/")
@@ -581,12 +577,15 @@ def main() -> None:
 
             print(HOWTO, end="")
             return
-        raise SystemExit(_chat())
+        if args.history_chars < 0:
+            parser.error("--history-chars cannot be negative")
+        raise SystemExit(_chat(args.session, args.history_chars))
     if args.cmd == "eval":
         from src.rag.evaluation import run_eval
 
         try:
-            run_eval(args.set, args.split, args.k, args.label)
+            default = "nasa_followups_v1" if args.followups else "nasa_v1"
+            run_eval(args.set or Path(f"eval/{default}.jsonl"), args.split, args.k, args.label, args.followups)
         except (OSError, ValueError, RuntimeError) as exc:
             raise SystemExit(str(exc)) from None
         return

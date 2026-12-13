@@ -1,0 +1,178 @@
+{
+  "set": "nasa_followups_v1.jsonl",
+  "set_sha256": "ca011840231317117d6fbb4e337b9737b0725502103ab6a2e23df6de3e7e6432",
+  "model": "google/embeddinggemma-2",
+  "chunk_count": 646,
+  "split": "dev",
+  "k": 5,
+  "depth": 5,
+  "overall": {
+    "n": 8,
+    "hit@1": 0.625,
+    "hit@3": 1,
+    "hit@5": 1,
+    "mrr": 0.8125,
+    "recall@5": 1.0,
+    "median_ms": 107.87832250025531,
+    "p95_ms": 233.90224000104354
+  },
+  "by_doc": {
+    "earth_at_night_508.pdf": {
+      "n": 4,
+      "hit@1": 0.25,
+      "hit@3": 1,
+      "hit@5": 1,
+      "mrr": 0.625,
+      "recall@5": 1.0,
+      "median_ms": 107.07392249787517,
+      "p95_ms": 195.28812600037782
+    },
+    "hst_overview_fact_sheet.pdf": {
+      "n": 1,
+      "hit@1": 1,
+      "hit@3": 1,
+      "hit@5": 1,
+      "mrr": 1.0,
+      "recall@5": 1.0,
+      "median_ms": 95.71518099983223,
+      "p95_ms": 95.71518099983223
+    },
+    "hubblefocusgalaxies.pdf": {
+      "n": 3,
+      "hit@1": 1,
+      "hit@3": 1,
+      "hit@5": 1,
+      "mrr": 1.0,
+      "recall@5": 1.0,
+      "median_ms": 120.04146400067839,
+      "p95_ms": 233.90224000104354
+    }
+  },
+  "by_type": {
+    "followup": {
+      "n": 8,
+      "hit@1": 0.625,
+      "hit@3": 1,
+      "hit@5": 1,
+      "mrr": 0.8125,
+      "recall@5": 1.0,
+      "median_ms": 107.87832250025531,
+      "p95_ms": 233.90224000104354
+    }
+  },
+  "queries": [
+    {
+      "id": "dialog-02-2",
+      "gold_page_ranks": [
+        2
+      ],
+      "latency_ms": 78.50931999928434,
+      "chunk_ids": [
+        "d3a526fd236ea5ecf111",
+        "ae7d63b7f9ae848a7ccf",
+        "577723f2feb7a3ee9d86",
+        "5ff5344460302f3591df",
+        "ff4cca5410e1d108601e"
+      ]
+    },
+    {
+      "id": "dialog-03-2",
+      "gold_page_ranks": [
+        1
+      ],
+      "latency_ms": 195.28812600037782,
+      "chunk_ids": [
+        "969c1d15fca9b7b03ac7",
+        "d50e1615e824e967fbee",
+        "8f379540c8224bb9910a",
+        "7d57ea7deb00b1af3191",
+        "8e59a093a88cbcf95f98"
+      ]
+    },
+    {
+      "id": "dialog-04-2",
+      "gold_page_ranks": [
+        2
+      ],
+      "latency_ms": 93.7092779968225,
+      "chunk_ids": [
+        "1ed0ca54c8f149adf9a8",
+        "4a71da719d31f35cb952",
+        "7d57ea7deb00b1af3191",
+        "80ab7d5767eeac82af99",
+        "4139556645d5dfba3d58"
+      ]
+    },
+    {
+      "id": "dialog-04-3",
+      "gold_page_ranks": [
+        2
+      ],
+      "latency_ms": 120.43856699892785,
+      "chunk_ids": [
+        "1ed0ca54c8f149adf9a8",
+        "4a71da719d31f35cb952",
+        "d171356677beeb08f97c",
+        "3b23968d0a3686dcf308",
+        "b203cca56ef99ede68a7"
+      ]
+    },
+    {
+      "id": "dialog-09-2",
+      "gold_page_ranks": [
+        1
+      ],
+      "latency_ms": 120.04146400067839,
+      "chunk_ids": [
+        "5ec16aefb367d1d4d462",
+        "80e5c65049a5d71d123a",
+        "950526356623e7fc6762",
+        "ca8b83bfe3dd0f4fed00",
+        "4d3b66d157a9cc48a43a"
+      ]
+    },
+    {
+      "id": "dialog-10-2",
+      "gold_page_ranks": [
+        1
+      ],
+      "latency_ms": 233.90224000104354,
+      "chunk_ids": [
+        "0513e2353e180e56c439",
+        "256c0aeccd00f01c4f6f",
+        "ae3a1330ababcb6b8a4c",
+        "010ff1f80856774afb78",
+        "0b99e4864803433f9cc9"
+      ]
+    },
+    {
+      "id": "dialog-10-3",
+      "gold_page_ranks": [
+        1
+      ],
+      "latency_ms": 91.0260480013676,
+      "chunk_ids": [
+        "0513e2353e180e56c439",
+        "010ff1f80856774afb78",
+        "256c0aeccd00f01c4f6f",
+        "9260cd8853dd039ad8cf",
+        "afc5f18123049187c1a0"
+      ]
+    },
+    {
+      "id": "dialog-12-2",
+      "gold_page_ranks": [
+        1
+      ],
+      "latency_ms": 95.71518099983223,
+      "chunk_ids": [
+        "80469c43b6a40e27b64c",
+        "7a64c13df5b66c721897",
+        "ce5ea01d39b29e506869",
+        "f9b48ac2d7942a1da8f2",
+        "562c8063db6107d64e1f"
+      ]
+    }
+  ],
+  "followups": "resolved"
+}

@@ -43,8 +43,7 @@ _SENTENCE_SPLIT = re.compile(r"(?<=[.!?])\s+")
 
 
 READING_CAP = 6000
-TURN_WINDOW = 4
-THREAD_CAP = 4000
+THREAD_CAP = 12000
 THREAD_EMPTY = "This session has no turns yet."
 
 
@@ -60,6 +59,7 @@ class Earlier:
     question: str
     answer: str
     cited: tuple[str, ...]
+    hint: str = ""
 
 
 _LOC_PAGE_RE = re.compile(r"^(?:p\. (\d+)|page:(\d+))")
@@ -219,34 +219,22 @@ def earlier_block(turns: Sequence[Earlier] | None) -> str:
     return "Earlier:\n" + "\n\n".join(parts)
 
 
-def _answer_that_fits(turn: Earlier) -> Earlier:
-    if len(earlier_block([Earlier(turn.question, "", turn.cited)])) > THREAD_CAP:
-        return Earlier(turn.question, "", turn.cited)
-    answer = turn.answer
-    low = 0
-    high = len(answer)
-    best = 0
-    while low <= high:
-        mid = (low + high) // 2
-        candidate = Earlier(turn.question, answer[:mid], turn.cited)
-        if len(earlier_block([candidate])) <= THREAD_CAP:
-            best = mid
-            low = mid + 1
+def fit_turns(turns: Sequence[Earlier], budget: int = THREAD_CAP) -> list[Earlier]:
+    """Newest complete turns first for selection, chronological order for display."""
+    kept = []
+    remaining = budget - len("Earlier:\n")
+    for turn in reversed(turns):
+        size = len(earlier_block([turn])) - len("Earlier:\n") + (2 if kept else 0)
+        if size <= remaining:
+            kept.append(turn)
+            remaining -= size
         else:
-            high = mid - 1
-    return Earlier(turn.question, answer[:best], turn.cited)
-
-
-def fit_turns(turns: Sequence[Earlier]) -> list[Earlier]:
-    """Drop the oldest turn until the window and the character cap both fit."""
-    kept = list(turns)
-    while len(kept) > TURN_WINDOW:
-        del kept[0]
-    while len(kept) > 1 and len(earlier_block(kept)) > THREAD_CAP:
-        del kept[0]
-    if len(kept) == 1 and len(earlier_block(kept)) > THREAD_CAP:
-        return [_answer_that_fits(kept[0])]
-    return kept
+            if not kept:
+                room = budget - len(earlier_block([Earlier(turn.question, "", turn.cited)]))
+                if room >= 0:
+                    kept.append(Earlier(turn.question, turn.answer[:room], turn.cited, turn.hint))
+            break
+    return kept[::-1]
 
 
 def thread_text(turns: Sequence[Earlier]) -> str:

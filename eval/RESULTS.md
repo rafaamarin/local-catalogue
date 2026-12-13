@@ -119,6 +119,8 @@ Same environment, v1 labels, query order within splits and warm-up as above. Eac
 | [Atomic index and cache](results/reliability.json) | heldout | 80.00% | 95.00% | 97.50% | 0.8758 | 97.50% | 83.83 / 466.00 | `.venv/bin/python -m src.rag eval --split all --label reliability` |
 | [Hybrid, layout and names](results/retrieval-dev.json) | dev | 95.00% | 100.00% | 100.00% | 0.9750 | 100.00% | 77.21 / 121.99 | `.venv/bin/python -m src.rag eval --split dev --label retrieval-dev` |
 | [Hybrid, layout and names](results/retrieval-heldout.json) | heldout | 95.00% | 100.00% | 100.00% | 0.9708 | 98.75% | 76.56 / 85.68 | `.venv/bin/python -m src.rag eval --split heldout --label retrieval-heldout` |
+| [Named sessions](results/sessions.json) | dev | 95.00% | 100.00% | 100.00% | 0.9750 | 100.00% | 76.39 / 89.68 | `.venv/bin/python -m src.rag eval --split all --label sessions` |
+| [Named sessions](results/sessions.json) | heldout | 95.00% | 100.00% | 100.00% | 0.9708 | 98.75% | 76.58 / 94.60 | `.venv/bin/python -m src.rag eval --split all --label sessions` |
 <!-- eval rows -->
 
 Rebuilt with `time .venv/bin/python -m src.rag index --data data/raw` before the reliability row. This took 1m38.536s for 459 chunks. The new index stores SHA-256 fingerprints and authoritative metadata inside the database. `.venv/bin/python -m unittest tests.test_rag_index tests.test_rag_eval tests.test_rag_cite tests.test_rag_draft` passed 96 tests including failure injection, same-length input replacement and FIFO eviction.
@@ -130,3 +132,16 @@ Equal-weight reciprocal rank fusion (offset 5, at least 40 candidates per list) 
 - The original index with fusion gave [92.50% hit@1, 97.50% hit@3, 100% hit@5 and 0.9550 MRR](results/hybrid-dev.json). Rebuilding with block and caption boundaries raised [hit@3 to 100% and MRR to 0.9625](results/layout-dev.json). Exploratory commands were `PYTHONPATH=. .venv/bin/python /tmp/compare_rank.py hybrid` and `PYTHONPATH=. .venv/bin/python /tmp/compare_rank.py layout`. These temporary drivers called `run_eval` against each index before adding the whole-name preference. The JSON files retain the rankings.
 - A CPU trial of `cross-encoder/ms-marco-MiniLM-L-6-v2` reordered the first five layout candidates before the name preference. Dev hit@1 fell from 37/40 to 36/40 and MRR from 0.9625 to 0.9500. The added median/p95 time was 41.64/68.07 ms. The transient experiment `PYTHONPATH=. .venv/bin/python /tmp/layout_cross_dev.py` used cached dev embeddings and the passage body alone. Rejected the reranker. No runtime dependency.
 - Rebuilt with `time .venv/bin/python -m src.rag index --data data/raw` in 1m9.570s for 646 chunks. The final retrieval rows above are the only selected retrieval configuration. Subsequent steps leave independent ranking fixed.
+
+### Follow-up retrieval
+
+[Conversation set](nasa_followups_v1.jsonl). Questions were written from PyMuPDF text on physical pages. Python `random.Random(42)` shuffled dialogue indices in document order (Earth, Galaxies, overview), assigning the first half per document to dev. Keep whole dialogues together. The seed question establishes context and is excluded from scoring. Raw uses the question alone. Legacy prepends the preceding question below the old content-token threshold. Resolved uses the topic question and the top predicted passage as a stand-in for a citation. No gold answer, filename or page enters search. Only the resolver varies. Most follow-ups refer to the same page, so this measures a narrow form of continuity.
+
+| Mode | Split | Scored | Hit@3 | Command |
+|---|---|---:|---:|---|
+| [raw](results/followups-raw-dev.json) | dev | 8 | 37.50% | `.venv/bin/python -m src.rag eval --followups raw --split dev --label followups-raw-dev` |
+| [legacy](results/followups-legacy-dev.json) | dev | 8 | 75.00% | `.venv/bin/python -m src.rag eval --followups legacy --split dev --label followups-legacy-dev` |
+| [resolved](results/followups-resolved-dev.json) | dev | 8 | 100.00% | `.venv/bin/python -m src.rag eval --followups resolved --split dev --label followups-resolved-dev` |
+| [raw](results/followups-raw-heldout.json) | heldout | 8 | 37.50% | `.venv/bin/python -m src.rag eval --followups raw --split heldout --label followups-raw-heldout` |
+| [legacy](results/followups-legacy-heldout.json) | heldout | 8 | 62.50% | `.venv/bin/python -m src.rag eval --followups legacy --split heldout --label followups-legacy-heldout` |
+| [resolved](results/followups-resolved-heldout.json) | heldout | 8 | 100.00% | `.venv/bin/python -m src.rag eval --followups resolved --split heldout --label followups-resolved-heldout` |

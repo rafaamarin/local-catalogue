@@ -732,15 +732,14 @@ class ThreadWindowTest(unittest.TestCase):
             "Cited:",
         )
 
-    def test_five_turns_keep_the_latest_four(self) -> None:
-        from src.rag.draft import TURN_WINDOW, Earlier, fit_turns
+    def test_budget_allows_more_than_four_short_turns(self) -> None:
+        from src.rag.draft import Earlier, fit_turns
 
         turns = [Earlier(f"question {index}", "answer", ("c",)) for index in range(5)]
         fitted = fit_turns(turns)
-        self.assertEqual(TURN_WINDOW, 4)
         self.assertEqual(
             [turn.question for turn in fitted],
-            ["question 1", "question 2", "question 3", "question 4"],
+            ["question 0", "question 1", "question 2", "question 3", "question 4"],
         )
 
     def test_two_turns_one_character_over_the_cap_drop_the_oldest(self) -> None:
@@ -775,12 +774,12 @@ class ThreadWindowTest(unittest.TestCase):
         longer = Earlier("question", answer[: len(fitted[0].answer) + 1], ("c",))
         self.assertGreater(len(earlier_block([longer])), THREAD_CAP)
 
-    def test_a_question_longer_than_the_cap_stores_an_empty_answer(self) -> None:
+    def test_a_question_larger_than_the_prompt_window_stays_out_of_it(self) -> None:
         from src.rag.draft import Earlier, fit_turns
 
         question = "q" * 5000
-        fitted = fit_turns([Earlier(question, "answer text", ("id",))])
-        self.assertEqual(fitted, [Earlier(question, "", ("id",))])
+        fitted = fit_turns([Earlier(question, "answer text", ("id",))], 1000)
+        self.assertEqual(fitted, [])
 
     def test_thread_text_is_the_block_or_the_empty_line(self) -> None:
         from src.rag.draft import Earlier, earlier_block, thread_text

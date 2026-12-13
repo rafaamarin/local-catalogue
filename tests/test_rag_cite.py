@@ -530,6 +530,9 @@ class _Recall:
     def __init__(self) -> None:
         self.turns = []
 
+    def remember(self, turn):
+        self.turns.append(turn)
+
 
 class MemoryTest(unittest.TestCase):
     def test_earlier_answer_is_not_part_of_the_guard_corpus(self) -> None:
@@ -572,7 +575,7 @@ class MemoryTest(unittest.TestCase):
         self.assertIn("Pages:", seen["user"])
         self.assertIn("The figure was 17% in the cited passage.", seen["user"])
 
-    def test_five_catalog_turns_leave_four_in_the_next_prompt(self) -> None:
+    def test_short_catalog_turns_fit_in_the_next_prompt(self) -> None:
         from src.rag.engine import Hit
         from src.rag.__main__ import _chat_turn
 
@@ -616,14 +619,14 @@ class MemoryTest(unittest.TestCase):
                 _chat_turn(question, recall=recall)
             self.assertEqual(
                 [turn.question for turn in recall.turns],
-                questions[1:5],
+                questions[:5],
             )
             _chat_turn(questions[5], recall=recall)
         self.assertEqual(retrieve.call_count, 6)
         self.assertNotIn("Earlier:", users[0])
-        for question in questions[1:5]:
+        for question in questions[:5]:
             self.assertIn(question, users[5])
-        self.assertNotIn(questions[0], users[5])
+        self.assertIn(questions[0], users[5])
         self.assertIn("Cited: high-id\n", users[5])
 
     def test_short_follow_up_searches_with_the_previous_question(self) -> None:

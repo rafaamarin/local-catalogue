@@ -12,7 +12,7 @@ The writer contract and `RAG_EMBED_MODEL` are in `README.md`: `RAG_LLM_URL`, `RA
 
 ## Memory
 
-The baseline chat window keeps up to four turns, targets 4,000 characters and is lost on exit. The owner has approved persistent sessions and a configurable prompt window. Keep stored history separate from the window sent to the writer. Update README and tests alongside runtime changes.
+Named sessions persist in `rag_index/sessions.sqlite3`. Keep full turns separate from the configurable history window (`RAG_HISTORY_CHARS` or `--history-chars`, default 12,000 characters). Treat earlier answers as context only.
 
 ## Retrieval evaluation
 

@@ -13,11 +13,13 @@ from src.rag.cite import catalog_target, osc8
 from src.rag.theme import links_enabled, paint
 
 HELP = (
-    "Ask in your own words. Each question is retrieved on its own, then explained.\n"
+    "Ask in your own words. Follow-ups can use earlier questions and sources.\n"
     "A findings filter is: outcome=open group=A statistic=percent timepoint=6-month\n"
     "/sources   list indexed files\n"
     "/open N    open trace N and print the cited passage\n"
-    "/thread    print the turns this session still holds\n"
+    "/thread    show the current prompt window\n"
+    "/sessions  list local conversations\n"
+    "/new [NAME] start a fresh conversation\n"
     "/guide     how to start the model, ask, and open a citation\n"
     "/index     rebuild the catalog index\n"
     "/help      show this help\n"
@@ -90,7 +92,7 @@ def explanation_text(body: str, *, failed: bool = False) -> str:
     return paint("accent", "Explanation", bold=True) + "\n" + shown
 
 
-def run_chat(inputs, write, *, ask, sources, reindex, opener=None, thread=None) -> int:
+def run_chat(inputs, write, *, ask, sources, reindex, opener=None, thread=None, sessions=None, new=None) -> int:
     """Read lines until /quit or the iterator ends. Return 0."""
     write(_banner())
     traces: list[Trace] = []
@@ -111,6 +113,14 @@ def run_chat(inputs, write, *, ask, sources, reindex, opener=None, thread=None) 
                 write(_ended(reindex()))
             elif line == "/guide":
                 write(_ended(HOWTO))
+            elif line == "/sessions" and sessions:
+                write(_ended(sessions()))
+            elif (line == "/new" or line.startswith("/new ")) and new:
+                try:
+                    write(_ended(new(line[4:].strip())))
+                    traces = []
+                except ValueError as exc:
+                    write(f"{exc}\n")
             elif line == "/thread":
                 text = thread() if thread is not None else "This session has no turns yet."
                 write(_ended(text))

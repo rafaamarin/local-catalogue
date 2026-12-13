@@ -405,7 +405,7 @@ class OpenFileTest(unittest.TestCase):
         from src.rag.chat import HOWTO
 
         self.assertIn("/open N    open trace N and print the cited passage", HELP)
-        self.assertIn("/thread    print the turns this session still holds", HELP)
+        self.assertIn("/thread    show the current prompt window", HELP)
         self.assertEqual(
             BANNER,
             "catalog · /sources /open N /thread /guide /index /help /quit\n",

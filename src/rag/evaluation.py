@@ -14,6 +14,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from src.rag import engine
+from src.rag.draft import Earlier
+from src.rag.session import resolve, source_hint
 
 
 @dataclass(frozen=True)
@@ -25,6 +27,8 @@ class Case:
     answer: str
     type: str
     split: str
+    conversation: str = ""
+    turn: int = 0
 
 
 @dataclass(frozen=True)
@@ -36,12 +40,27 @@ class Observation:
     chunk_ids: tuple[str, ...]
 
 
-def load_cases(path: Path, split: str) -> list[Case]:
-    cases = []
-    seen = set()
+def _items(path: Path, followups: bool):
     for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
         try:
             row = json.loads(line)
+            if not followups:
+                yield number, row
+                continue
+            if not isinstance(row["turns"], list) or len(row["turns"]) < 2:
+                raise ValueError("expected a conversation with follow-ups")
+            for turn, item in enumerate(row["turns"], 1):
+                yield number, dict(item, conversation=row["id"], turn=turn, type="followup",
+                                   id=f"{row['id']}-{turn}", doc=row["doc"], split=row["split"])
+        except (KeyError, ValueError, TypeError) as exc:
+            raise ValueError(f"{path}:{number}: {exc}") from exc
+
+
+def load_cases(path: Path, split: str, followups: bool = False) -> list[Case]:
+    cases = []
+    seen = set()
+    for number, row in _items(path, followups):
+        try:
             pages = row["gold_pages"]
             if not isinstance(pages, list) or not pages or any(type(p) is not int or p < 1 for p in pages):
                 raise ValueError("gold_pages must be a nonempty list of positive integers")
@@ -109,7 +128,7 @@ def breakdown(rows: list[Observation], k: int, field: str) -> dict:
     return {name: metrics(group, k) for name, group in sorted(groups.items())}
 
 
-def measure(cases: list[Case], k: int) -> list[Observation]:
+def measure(cases: list[Case], k: int, followups: str | None = None) -> list[Observation]:
     depth = max(5, k)
     rows = []
     # DB_PATH and MANIFEST_PATH are fixed at import. Redirect only the mutable
@@ -121,23 +140,37 @@ def measure(cases: list[Case], k: int) -> list[Observation]:
             engine.INDEX_DIR = Path(tmp) / "warmup"
             engine.retrieve("Retrieval timing warmup", k=depth)
             engine.INDEX_DIR = Path(tmp) / "queries"
+            history = []
             for case in cases:
+                if case.turn == 1:
+                    history.clear()
                 start = time.perf_counter()
-                hits = engine.retrieve(case.question, k=depth)
+                query = case.question
+                if followups == "resolved":
+                    query = resolve(query, history)
+                elif followups == "legacy" and history and len(engine.content_tokens(query)) < 4:
+                    query = f"{history[-1].question} {query}"
+                hits = engine.retrieve(query, k=depth)
                 ms = (time.perf_counter() - start) * 1000
                 hits = hits[:depth]  # pinned hits can exceed k
+                if followups:
+                    # Simulate a citation from the top prediction. Never expose references.
+                    hint = source_hint(hits[0]) if hits else ""
+                    history.append(Earlier(case.question, "", (), hint))
+                    if case.turn == 1:
+                        continue
                 rows.append(Observation(case, page_ranks(case, hits), ms, tuple(h.chunk_id for h in hits)))
         finally:
             engine.INDEX_DIR, engine._QUERY_MEMORY = original
     return rows
 
 
-def run_eval(path: Path, split: str, k: int, label: str | None) -> None:
+def run_eval(path: Path, split: str, k: int, label: str | None, followups: str | None = None) -> None:
     if k < 1:
         raise ValueError("--k must be positive")
     if label is not None and not re.fullmatch(r"[\w-][\w.-]*", label):
         raise ValueError("--label must be a filename without directory components")
-    cases = load_cases(path, split)
+    cases = load_cases(path, split, bool(followups))
     if not engine.DB_PATH.exists():
         raise FileNotFoundError("No index yet. Run: python -m src.rag index --data data/raw")
     manifest = engine.read_manifest()
@@ -147,7 +180,7 @@ def run_eval(path: Path, split: str, k: int, label: str | None) -> None:
             raise ValueError(f"Expected one indexed file named {doc}, found {docs[doc]}")
     if engine.stored_chunk_count() != manifest["chunk_count"]:
         raise ValueError("Index size differs from manifest. Rebuild the index before evaluating.")
-    rows = measure(cases, k)
+    rows = measure(cases, k, followups)
     report = {
         "set": path.name,
         "set_sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
@@ -171,7 +204,10 @@ def run_eval(path: Path, split: str, k: int, label: str | None) -> None:
     }
     if split == "all":
         report["by_split"] = breakdown(rows, k, "split")
-    label = label or f"{path.stem}-{split}-k{k}"
+    if followups:
+        report["followups"] = followups
+    suffix = f"-{followups}" if followups else ""
+    label = label or f"{path.stem}{suffix}-{split}-k{k}"
     output = Path("eval/results") / f"{label}.json"
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")

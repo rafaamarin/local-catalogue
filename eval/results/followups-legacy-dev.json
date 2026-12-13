@@ -1,0 +1,178 @@
+{
+  "set": "nasa_followups_v1.jsonl",
+  "set_sha256": "ca011840231317117d6fbb4e337b9737b0725502103ab6a2e23df6de3e7e6432",
+  "model": "google/embeddinggemma-2",
+  "chunk_count": 646,
+  "split": "dev",
+  "k": 5,
+  "depth": 5,
+  "overall": {
+    "n": 8,
+    "hit@1": 0.5,
+    "hit@3": 0.75,
+    "hit@5": 0.75,
+    "mrr": 0.6041666666666666,
+    "recall@5": 0.75,
+    "median_ms": 70.1297390005493,
+    "p95_ms": 87.85862800141331
+  },
+  "by_doc": {
+    "earth_at_night_508.pdf": {
+      "n": 4,
+      "hit@1": 0.25,
+      "hit@3": 0.75,
+      "hit@5": 0.75,
+      "mrr": 0.4583333333333333,
+      "recall@5": 0.75,
+      "median_ms": 72.1538475008856,
+      "p95_ms": 87.85862800141331
+    },
+    "hst_overview_fact_sheet.pdf": {
+      "n": 1,
+      "hit@1": 1,
+      "hit@3": 1,
+      "hit@5": 1,
+      "mrr": 1.0,
+      "recall@5": 1.0,
+      "median_ms": 81.02741900074761,
+      "p95_ms": 81.02741900074761
+    },
+    "hubblefocusgalaxies.pdf": {
+      "n": 3,
+      "hit@1": 0.6666666666666666,
+      "hit@3": 0.6666666666666666,
+      "hit@5": 0.6666666666666666,
+      "mrr": 0.6666666666666666,
+      "recall@5": 0.6666666666666666,
+      "median_ms": 67.1486380015267,
+      "p95_ms": 71.35381000261987
+    }
+  },
+  "by_type": {
+    "followup": {
+      "n": 8,
+      "hit@1": 0.5,
+      "hit@3": 0.75,
+      "hit@5": 0.75,
+      "mrr": 0.6041666666666666,
+      "recall@5": 0.75,
+      "median_ms": 70.1297390005493,
+      "p95_ms": 87.85862800141331
+    }
+  },
+  "queries": [
+    {
+      "id": "dialog-02-2",
+      "gold_page_ranks": [
+        3
+      ],
+      "latency_ms": 63.393050000740914,
+      "chunk_ids": [
+        "ed3631c1c5fb280d7b91",
+        "d3a526fd236ea5ecf111",
+        "ae7d63b7f9ae848a7ccf",
+        "e509c5a4adbce61aeae4",
+        "ebfb1a2b01b17d2111c6"
+      ]
+    },
+    {
+      "id": "dialog-03-2",
+      "gold_page_ranks": [
+        1
+      ],
+      "latency_ms": 75.40202700329246,
+      "chunk_ids": [
+        "969c1d15fca9b7b03ac7",
+        "d50e1615e824e967fbee",
+        "7d57ea7deb00b1af3191",
+        "8e59a093a88cbcf95f98",
+        "ec24b66afc724290af55"
+      ]
+    },
+    {
+      "id": "dialog-04-2",
+      "gold_page_ranks": [
+        2
+      ],
+      "latency_ms": 68.90566799847875,
+      "chunk_ids": [
+        "1ed0ca54c8f149adf9a8",
+        "4a71da719d31f35cb952",
+        "80ab7d5767eeac82af99",
+        "3b23968d0a3686dcf308",
+        "7d57ea7deb00b1af3191"
+      ]
+    },
+    {
+      "id": "dialog-04-3",
+      "gold_page_ranks": [
+        null
+      ],
+      "latency_ms": 87.85862800141331,
+      "chunk_ids": [
+        "cf5437a0aa159aed0209",
+        "4878a52fa51f8836d3a7",
+        "950526356623e7fc6762",
+        "cd98d19c50378fdd1508",
+        "12d82cb01fa69ec4e65e"
+      ]
+    },
+    {
+      "id": "dialog-09-2",
+      "gold_page_ranks": [
+        null
+      ],
+      "latency_ms": 63.80113200066262,
+      "chunk_ids": [
+        "61215b4304b0a9cf2bc6",
+        "80e5c65049a5d71d123a",
+        "932d451b3697c31b151f",
+        "f2b3ae66edf58a958a4a",
+        "7fc7ca9f70fb9b0a085d"
+      ]
+    },
+    {
+      "id": "dialog-10-2",
+      "gold_page_ranks": [
+        1
+      ],
+      "latency_ms": 71.35381000261987,
+      "chunk_ids": [
+        "0513e2353e180e56c439",
+        "e53e8ef4ec0bebcac46c",
+        "6752ae3be7254581de6d",
+        "9260cd8853dd039ad8cf",
+        "afc5f18123049187c1a0"
+      ]
+    },
+    {
+      "id": "dialog-10-3",
+      "gold_page_ranks": [
+        1
+      ],
+      "latency_ms": 67.1486380015267,
+      "chunk_ids": [
+        "fef0042b16c2b6775bd1",
+        "ae3a1330ababcb6b8a4c",
+        "e53e8ef4ec0bebcac46c",
+        "6752ae3be7254581de6d",
+        "9260cd8853dd039ad8cf"
+      ]
+    },
+    {
+      "id": "dialog-12-2",
+      "gold_page_ranks": [
+        1
+      ],
+      "latency_ms": 81.02741900074761,
+      "chunk_ids": [
+        "80469c43b6a40e27b64c",
+        "fe43be09a87ea74860a4",
+        "bdd027541bed3c02522e",
+        "3c858c6deb99cfbc15d2",
+        "13d602fdac29f1aa199e"
+      ]
+    }
+  ],
+  "followups": "legacy"
+}
