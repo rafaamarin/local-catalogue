@@ -25,9 +25,9 @@ HELP = (
     "/help      show this help\n"
     "/quit      leave\n"
 )
-BANNER = "catalog · /sources /open N /thread /guide /index /help /quit\n"
+BANNER = "catalog · /sessions /new /open N /thread /help /quit\n"
 PROMPT = "› "
-PROGRESS = "Working · retrieving the catalog"
+PROGRESS = "Working …"
 HOWTO = (
     "How to use this session\n"
     "\n"
@@ -36,6 +36,7 @@ HOWTO = (
     "Ask in your own words. A findings filter is optional:\n"
     "outcome=open group=A statistic=percent timepoint=6-month\n"
     "\n"
+    "Use /open N on Linux, Windows or macOS. On a Mac with links enabled,\n"
     "Cmd-click the path on a trace card to open the file. /open N opens that file\n"
     "and prints the cited passage. The explanation reads the pages around the passage.\n"
     "\n"
@@ -258,6 +259,15 @@ def _command(line: str, traces: list[Trace], write, opener=None) -> list[Trace]:
     except Exception:
         write("Could not open the file.\n")
     return traces
+
+
+def trace_lines(traces: list[Trace]) -> str:
+    """Use the same numbering for the prompt, clickable sources and /open."""
+    lines = []
+    for n, trace in enumerate(traces, 1):
+        source = osc8(trace.target, trace.source) if links_enabled() else trace.source
+        lines.append(f"[{n}] Read {trace.locator} · {source}")
+    return "\n".join(lines)
 
 
 def open_document(trace: Trace) -> str:

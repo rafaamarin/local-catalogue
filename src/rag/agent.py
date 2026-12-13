@@ -69,7 +69,7 @@ def gather(question: str, limits: Options, emit: Callable[[Step], None],
         fresh = {page_key(h): h for h in accepted if page_key(h) not in chosen}
         if not fresh:
             continue
-        emit(Step("read", f"{len(fresh)} sources"))
+        emit(Step("read", f"{len(fresh)} new passages" if len(fresh) > 1 else "one new passage"))
         proposed = fresh
         if chosen:
             first = next(iter(chosen))

@@ -408,7 +408,7 @@ class OpenFileTest(unittest.TestCase):
         self.assertIn("/thread    show the current prompt window", HELP)
         self.assertEqual(
             BANNER,
-            "catalog · /sources /open N /thread /guide /index /help /quit\n",
+            "catalog · /sessions /new /open N /thread /help /quit\n",
         )
         self.assertIn(
             "/thread prints the turns this session still holds and does not call the model.",
@@ -421,3 +421,40 @@ class OpenFileTest(unittest.TestCase):
             "the pages around the cited passage.",
             HOWTO,
         )
+
+
+class TerminalTest(unittest.TestCase):
+    def test_local_open_uses_the_platform_handler_without_a_shell(self):
+        from unittest.mock import patch
+        from src.rag.__main__ import _open_target
+
+        for system, command in (("linux", "xdg-open"), ("darwin", "open")):
+            with patch("sys.platform", system), patch("subprocess.run") as run:
+                _open_target("file:///tmp/star%20chart.pdf")
+                run.assert_called_once_with([command, "/tmp/star chart.pdf"], check=True)
+        with patch("sys.platform", "win32"), patch("os.startfile", create=True) as start:
+            _open_target("file:///C:/star%20chart.pdf")
+            self.assertTrue(start.call_args.args[0].endswith("star chart.pdf"))
+        with self.assertRaises(OSError):
+            _open_target("file://other-host/folder/report.pdf")
+
+    def test_answer_is_compact_and_open_matches_all_prompt_evidence(self):
+        from unittest.mock import patch
+        from src.rag.engine import Hit
+        from src.rag.__main__ import _chat_turn
+
+        hit = Hit("h", "orbits.pdf", "pdf", "p. 2", "Orbital motion.", 0.9)
+        neighbor = Hit("n", "orbits.pdf", "pdf", "p. 3", "More details here.", 0.7)
+        with (patch("src.rag.engine.retrieve", return_value=[hit]),
+              patch("src.rag.engine.file_chunks", return_value=[hit, neighbor]),
+              patch("src.rag.__main__.complete_chat", return_value="Orbital motion [1].")):
+            turn = _chat_turn("Explain orbital motion.")
+        self.assertIn("[1] Read p. 2-3", turn.text)
+        self.assertNotIn(neighbor.chunk_text, turn.text)
+        self.assertIn(neighbor.chunk_text, turn.traces[0].text)
+
+    def test_http_errors_omit_urls(self):
+        import httpx
+        from src.rag.__main__ import _writer_failure
+
+        self.assertNotIn("localhost", _writer_failure(httpx.ConnectError("http://localhost/")))

@@ -127,6 +127,8 @@ Same environment, v1 labels, query order within splits and warm-up as above. Eac
 | [Bounded evidence search](results/agent.json) | heldout | 95.00% | 100.00% | 100.00% | 0.9708 | 98.75% | 77.48 / 103.85 | `.venv/bin/python -m src.rag eval --split all --label agent` |
 | [Page images](results/images.json) | dev | 95.00% | 100.00% | 100.00% | 0.9750 | 100.00% | 81.88 / 114.93 | `.venv/bin/python -m src.rag eval --split all --label images` |
 | [Page images](results/images.json) | heldout | 95.00% | 100.00% | 100.00% | 0.9708 | 98.75% | 84.83 / 98.67 | `.venv/bin/python -m src.rag eval --split all --label images` |
+| [Compact terminal](results/terminal.json) | dev | 95.00% | 100.00% | 100.00% | 0.9750 | 100.00% | 81.96 / 297.46 | `.venv/bin/python -m src.rag eval --split all --label terminal` |
+| [Compact terminal](results/terminal.json) | heldout | 95.00% | 100.00% | 100.00% | 0.9708 | 98.75% | 79.65 / 217.83 | `.venv/bin/python -m src.rag eval --split all --label terminal` |
 <!-- eval rows -->
 
 Rebuilt with `time .venv/bin/python -m src.rag index --data data/raw` before the reliability row. This took 1m38.536s for 459 chunks. The new index stores SHA-256 fingerprints and authoritative metadata inside the database. `.venv/bin/python -m unittest tests.test_rag_index tests.test_rag_eval tests.test_rag_cite tests.test_rag_draft` passed 96 tests including failure injection, same-length input replacement and FIFO eviction.

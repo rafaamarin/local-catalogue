@@ -2,7 +2,7 @@
 
 ![local-catalogue banner](assets/banner.jpg)
 
-A local catalog you ask from the terminal. Your files stay on your machine. Search finds the passages that match a question. A local language model then writes a short cited paragraph from those pages.
+A local catalog you ask from the terminal. Your files stay on your machine. Search finds the passages that match a question. A local writer answers with citations.
 
 Bring your documents and run a local writer. The recommended embedding model is `google/embeddinggemma-2`. The Mac writer defaults to `mlx-community/gemma-4-12B-it-4bit` via `mlx-vlm`.
 
@@ -22,11 +22,11 @@ One command, local PDFs, cited answers. [Watch the 22s demo](assets/demo.mp4).
 
 ![chat cited answer](assets/chat-cited-answer.jpg)
 
-Chat shows which pages it is reading while it works, then the explanation and the quotes.
+Chat shows live steps, numbered pages and the explanation. Use `/open N` for the exact passage. The screenshots show an earlier terminal layout.
 
 ![chat hubble launch](assets/chat-hubble-launch.jpg)
 
-`draft` keeps the answer tight: retrieved text, page locators, and a score.
+`draft` uses the same search and citation checks as chat.
 
 ![draft earth at night](assets/draft-earth-at-night.jpg)
 
@@ -120,7 +120,7 @@ export RAG_LLM_URL=http://127.0.0.1:11434/v1/chat/completions
 1. Split. Files become chunks with a path and a locator (`p. 12`, `rows:40-51`, `lines:1-12`).
 2. Embed. Recommended id: `google/embeddinggemma-2`. `RAG_EMBED_MODEL` runs through `transformers` on CPU, float32, text tower only, 768 numbers. Questions use the question-answering prefix (`task: question answering | query: `). Pages use the document prefix (`title: none | text: `). A snapshot already in the Hugging Face cache is used. Otherwise the first index downloads it.
 3. Search. Reciprocal rank fusion combines DuckDB cosine and in-process BM25 rankings over distinct pages. Whole names can break close ties. Trace scores are cosine similarities.
-4. Read. For each hit, the tool considers that page and its neighbors within the shared evidence budget.
+4. Read. The agent reads the selected pages and neighbors. A comparison can trigger up to two additional searches for missing evidence. It stops on coverage or after three searches and sends the fitted passages to the writer once.
 5. Write. The configured server receives the evidence. A number guard checks figures against the cited passages.
 
 Rebuild the index when files or the embedding model change. Each rebuild validates the staged database and checks the input hashes before replacing the live database. Its embedded manifest is authoritative. The JSON copy is for inspection.
@@ -148,7 +148,7 @@ For a trusted multimodal writer, try `python -m src.rag draft --images 1 "What d
 
 ## Local sessions
 
-Run `python -m src.rag chat --session research` to start or resume a named conversation. Without a name, chat prints a new ID. Use `/sessions` to list IDs and counts, `/new [NAME]` to start another, `/thread` to inspect the current prompt window and `/help` for other commands.
+Run `python -m src.rag chat --session research` to start or resume a named conversation. Without a name, chat prints a new ID. Use `/open N` to print the supplied passage and open the file with your desktop handler. Use `/sessions` to list IDs and counts, `/new [NAME]` to start another, `/thread` to inspect the current prompt window and `/help` for other commands.
 
 Full questions, responses, citation IDs and short source excerpts persist as local plaintext in `rag_index/sessions.sqlite3`. Keep that directory private. A separate 12,000-character window selects recent turns for the writer. Set `RAG_HISTORY_CHARS` or `--history-chars` to adjust it. Zero excludes history from the prompt and resolution, while keeping the transcript on disk. Follow-ups reuse the topic question and an excerpt from the latest cited source. Earlier answers cannot supply numeric evidence.
 

@@ -97,7 +97,7 @@ def completion_payload(system: str, user: str, limits: Options = Options(),
                        images: Sequence[PageImage] = ()) -> dict:
     if len(system.encode()) + len(user.encode()) > limits.input_bytes:
         raise ValueError("Prompt exceeds the input budget. Increase --context-tokens.")
-    content = user
+    content: str | list[dict] = user
     if images:
         content = [{"type": "text", "text": user}]
         for image in images:
@@ -172,12 +172,29 @@ def _mentioned_records(answer: str, rows: list) -> tuple[str, ...]:
 
 def _open_target(target: str) -> None:
     import subprocess
-    from urllib.parse import unquote, urlparse
+    import sys
+    from urllib.parse import urlparse
+    from urllib.request import url2pathname
 
     parsed = urlparse(target)
-    if parsed.scheme != "file":
-        raise OSError(f"not a file URI: {target}")
-    subprocess.run(["open", unquote(parsed.path)], check=True)
+    if parsed.scheme != "file" or parsed.netloc not in ("", "localhost"):
+        raise OSError("Expected a local file URI.")
+    path = url2pathname(parsed.path)
+    if sys.platform == "win32":
+        os.startfile(path)
+    else:
+        subprocess.run(["open" if sys.platform == "darwin" else "xdg-open", path], check=True)
+
+
+def _writer_failure(exc: Exception) -> str:
+    # HTTP exceptions can include the complete configured URL.
+    if isinstance(exc, httpx.HTTPStatusError):
+        reason = f"HTTP {exc.response.status_code}"
+    elif isinstance(exc, (httpx.HTTPError, httpx.InvalidURL)):
+        reason = "writer unreachable"
+    else:
+        reason = str(exc)
+    return f"The model did not answer ({type(exc).__name__}: {reason})."
 
 
 def _chat(name: str | None, limits: Options) -> int:
@@ -301,15 +318,14 @@ def _catalog_turn(
     emit=None,
 ):
     from src.rag.agent import Step, gather
-    from src.rag.chat import explanation_text
+    from src.rag.chat import explanation_text, trace_lines
     from src.rag.draft import (
         READING,
         guard_cited,
         fit_prompt,
         panel_and_support,
-        read_lines,
     )
-    from src.rag.engine import INSUFFICIENT
+    from src.rag.engine import INSUFFICIENT, is_spanish, short_quote
     from src.rag.steer import HYPOTHESIS_LABEL, hypothesis_request, steer_reply
     from src.rag.theme import color_scope, paint
 
@@ -347,14 +363,18 @@ def _catalog_turn(
         images = [image for image in images if image.citation <= len(prompt.readings)]
         readings = prompt.readings
         packed = evidence.anchors[:len(readings)]
-        panel, _, language = panel_and_support(query, packed, color=color, root=root)
+        language = "es" if is_spanish(question) else "en"
         traces = _cited_traces(trace_type, packed, root)
-        lines = read_lines(readings, root)
+        for trace, reading in zip(traces, readings):
+            trace.text, trace.locator = reading.text, reading.span
+        lines = trace_lines(traces)
+        for image in images:
+            lines += f"\n  [{image.citation}] Image · p. {image.page}"
         if prompt.truncated:
             lines += "\nContext truncated to fit the configured budget."
 
         def complete() -> str:
-            emit(Step("answer", f"{len(readings)} passages"))
+            emit(Step("answer", "local writer"))
             notice = ""
             if limits.images and not images:
                 notice = "No page image available within budget. Used text only."
@@ -366,24 +386,25 @@ def _catalog_turn(
                 notice = "Writer rejected image input. Retried with text only."
                 raw = complete_chat(READING, prompt.user, limits=limits)
             answer = guard_cited(plain(raw), readings, language)
+            if answer.startswith(INSUFFICIENT[language]):
+                quote = short_quote(readings[0].text, question)
+                label = ("El modelo no aportó una cita válida. Pasaje más cercano" if language == "es"
+                         else "Writer supplied no usable citation. Closest passage")
+                answer = answer.replace(INSUFFICIENT[language], f"{label} [1]\n{quote}")
             return f"{answer}\n{notice}" if notice else answer
 
         def shown(paragraph: str, *, failed: bool = False) -> str:
-            body = _explained(
-                paragraph,
-                panel,
-                lambda text: explanation_text(text, failed=failed),
-            )
-            if not lines:
-                return body
+            body = explanation_text(paragraph, failed=failed)
+            if failed:
+                body += "\n\n" + short_quote(readings[0].text, question)
             return paint("dim", lines) + "\n\n" + body
 
         try:
             paragraph = steer_reply(question, complete)
         except SystemExit:
-            return turn_type(panel, traces)
+            return turn_type(lines, traces)
         except Exception as exc:
-            note = f"The model did not answer ({exc.__class__.__name__}: {exc})."
+            note = _writer_failure(exc)
             _remember(recall, question, note, ())
             return turn_type(shown(note, failed=True), traces)
         cited = _cited_ids(paragraph, packed)
@@ -439,7 +460,7 @@ def _findings_turn(
         except SystemExit:
             return turn_type(shown, traces)
         except Exception as exc:
-            failure = f"The model did not answer ({exc.__class__.__name__}: {exc})."
+            failure = _writer_failure(exc)
             _remember(recall, line, failure, _mentioned_records(failure, accepted))
             return turn_type(
                 _explained(failure, shown, lambda text: explanation_text(text, failed=True)),
@@ -460,7 +481,7 @@ def main() -> None:
     ask_parser.add_argument("question")
     add_options(ask_parser, search_only=True)
 
-    draft_parser = sub.add_parser("draft", help="ask, then one paragraph from the local model")
+    draft_parser = sub.add_parser("draft", help="retrieve evidence and write a cited answer")
     draft_parser.add_argument("question", nargs="?")
     add_options(draft_parser)
     draft_parser.add_argument("--outcome", default=None, help="exact outcome match on a findings table")
@@ -504,6 +525,7 @@ def main() -> None:
 
     args = parser.parse_args()
     if args.cmd in ("ask", "draft", "chat"):
+        os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")
         try:
             limits = options(args)
         except ValueError as exc:
@@ -575,7 +597,7 @@ def main() -> None:
             try:
                 raw = complete_chat(SYSTEM, user_message_from_note(question, note), limits=limits)
             except Exception as exc:
-                print(draft_tail(f"The model did not answer ({exc.__class__.__name__}: {exc})."))
+                print(draft_tail(_writer_failure(exc)))
                 return
             paragraph = guard_text(
                 raw,
