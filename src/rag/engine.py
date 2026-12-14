@@ -950,9 +950,8 @@ def _bm25_hits(con: duckdb.DuckDBPyConnection, question: str,
     return [matches[key] for key in ids]
 
 
-def decide(question: str, ranked: list[Hit], *, min_gap: int = 3,
-           strong_match: float = 0.80) -> Decision:
-    """Assess the evidence without changing its order or discarding candidates."""
+def decide(question: str, ranked: list[Hit]) -> Decision:
+    """Only an empty search abstains. Wording gaps cannot prove absence."""
     if not ranked:
         return Decision.ABSTAIN
     required, _ = query_needles(question)
@@ -966,10 +965,10 @@ def decide(question: str, ranked: list[Hit], *, min_gap: int = 3,
     coverage = max(len(words & body) for body in bodies) / max(1, len(words))
     cosine = max(h.similarity for h in top)
     if 0.8 * cosine + 0.2 * coverage < 0.55:
-        return Decision.ABSTAIN
+        return Decision.LOW
 
-    # A known subject can precede a missing attribute. Count only the opening
-    # run of unsupported content words, not arbitrary omissions later in prose.
+    # A subject can precede an attribute. Flag a missing opening term
+    # without requiring the passage to use the question's literal wording.
     if tokens and tokens[0] in {"what", "which"} and "and" not in tokens and question.count("?") <= 1:
         acronyms = {w.lower() for w in re.findall(r"\b[A-Z]{2,3}\b", question)}
         keys = [w for w in tokens if (w in words or w in acronyms)
@@ -977,12 +976,7 @@ def decide(question: str, ranked: list[Hit], *, min_gap: int = 3,
         present = set.union(*bodies)
         if keys and keys[0] in present:
             keys = keys[1:]
-        gap = next((i for i, w in enumerate(keys) if w in present), len(keys))
-        # Spare strong semantic matches and partial paraphrases. Only decline
-        # when a single passage also supports the subject of the question.
-        if gap >= min_gap and cosine < strong_match and any(len(set(keys) & b) >= 3 for b in bodies):
-            return Decision.ABSTAIN
-        if gap:
+        if keys and keys[0] not in present:
             return Decision.LOW
     return Decision.ANSWER
 
@@ -990,8 +984,7 @@ def decide(question: str, ranked: list[Hit], *, min_gap: int = 3,
 def lookup(question: str, k: int) -> tuple[list[Hit], Decision]:
     """Apply the terminal policy after ranking, even for a one-hit display."""
     ranked = retrieve(question, k=max(k, 3))
-    decision = decide(question, ranked)
-    return ([] if decision == Decision.ABSTAIN else ranked[:k]), decision
+    return ranked[:k], decide(question, ranked)
 
 
 def retrieve(question: str, k: int = 8) -> list[Hit]:

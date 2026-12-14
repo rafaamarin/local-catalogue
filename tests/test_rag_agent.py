@@ -53,6 +53,17 @@ class AgentTest(unittest.TestCase):
         self.assertIn("Low confidence", turn.text)
         self.assertIn("11 stars [1]", turn.text)
 
+    def test_unrelated_results_remain_inspectable_without_fabricating_support(self):
+        weak = Hit("a", "notes.pdf", "pdf", "p. 1", "An unrelated passage.", 0.1)
+        with (
+            patch("src.rag.engine.retrieve", return_value=[weak]),
+            patch("src.rag.__main__.complete_chat") as writer,
+        ):
+            turn = _chat_turn("Where is the observatory?")
+        self.assertEqual(len(turn.traces), 1)
+        self.assertIn("Low confidence", turn.text)
+        writer.assert_not_called()
+
     def test_already_covered_search_is_idempotent(self):
         with (
             patch("src.rag.engine.retrieve", return_value=[self.alpha, self.beta]) as search,

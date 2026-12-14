@@ -33,18 +33,18 @@ class RankingTest(unittest.TestCase):
         self.assertIn("A caption.", parts[1][1])
         self.assertIn("Artist", parts[-1][1])
 
-    def test_abstention_uses_evidence_without_source_headers(self):
+    def test_weak_evidence_warns_and_only_empty_results_abstain(self):
         weak = Hit("a", "file.pdf", "pdf", "p. 1", "[pdf] comet.pdf | p. 1\nother words", 0.62)
         strong = Hit("b", "b.pdf", "pdf", "p. 9", "comet orbit", 0.62)
         self.assertEqual(decide("Comet orbit", []), Decision.ABSTAIN)
-        self.assertEqual(decide("Comet orbit", [weak]), Decision.ABSTAIN)
+        self.assertEqual(decide("Comet orbit", [weak]), Decision.LOW)
         self.assertEqual(decide("Comet orbit", [weak, strong]), Decision.ANSWER)
 
     def test_related_topic_without_the_requested_property(self):
         question = "What annual operating revenue did Northern Rail report last year?"
         subject = Hit("s", "note", "text", "lines:1-2", "Northern Rail report last year.", 0.75)
         fact = Hit("f", "note", "text", "lines:3-4", "Annual operating revenue doubled.", 0.78)
-        self.assertEqual(decide(question, [subject]), Decision.ABSTAIN)
+        self.assertEqual(decide(question, [subject]), Decision.LOW)
         self.assertEqual(decide(question, [subject, fact]), Decision.ANSWER)
         self.assertEqual(decide("Compare Northern Rail and Southern Rail.", [subject]), Decision.ANSWER)
         self.assertEqual(decide(question.replace("operating ", ""), [subject]), Decision.LOW)

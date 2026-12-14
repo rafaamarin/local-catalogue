@@ -338,9 +338,9 @@ def _catalog_turn(
             panel, _, language = panel_and_support(question, evidence.hits, color=color, root=root)
             _remember(recall, question, INSUFFICIENT[language], ())
             traces = _cited_traces(trace_type, evidence.hits, root)
-            body = panel
+            body = f"{LOW_CONFIDENCE}\n{panel}" if evidence.hits else panel
             if hypothesis_request(question):
-                body = f"{explanation_text(HYPOTHESIS_LABEL)}\n\n{panel}"
+                body = f"{explanation_text(HYPOTHESIS_LABEL)}\n\n{body}"
             return turn_type(body, traces)
 
         # Keep prompt slots, trace cards and /open aligned after trimming.

@@ -172,7 +172,7 @@ The defaults are the NASA set, `dev` and a cutoff of five. Use `--label` to name
 
 ### Abstention and follow-ups
 
-Search can decline a question before a writer runs. It checks semantic similarity and term coverage after ranking. For direct English questions, a passage may match the subject but lack the requested attribute. Strong semantic matches and short wording gaps keep their evidence with a low-confidence warning. Exact identifier matches bypass the check. A decline is a heuristic, so check the [measured tradeoff](eval/RESULTS.md#frozen-comparison) before relying on it.
+Retrieval always returns its ranked passages when available. Only an empty ranking abstains. Weak similarity or a missing attribute in a direct question can trigger a **Low confidence** warning. Paraphrases made hard rejection unreliable in the [NASA comparison](eval/RESULTS.md#frozen-comparison). The writer still needs supporting text and valid citations. You can inspect the nearest passages even when it cannot produce a supported answer.
 
 For new sets, use JSON Lines with `id`, `question`, `doc`, `gold_pages`, `answer`, `type`, `split` and optional `needs_image` (boolean) and `overlap` (descriptive metadata). Set `doc` to null, `gold_pages` to an empty array and `type` to `unanswerable` together. Its answer can be null. For answerable questions, `ranking_only` scores the raw hits. The top-level end-to-end scores count wrong abstentions as misses. Reports retain original chunk IDs and gold page ranks alongside each decision. Abstention precision, recall, F1 and false-abstain rate are reported separately. A dash or JSON null means the denominator is empty. The reference, document, metadata and pages never enter retrieval.
 
