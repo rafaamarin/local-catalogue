@@ -10,22 +10,30 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from src.rag.cite import catalog_target, osc8
+from src.rag.draft import SourceRef
+from src.rag.session import SessionConflict
 from src.rag.theme import links_enabled, paint
 
 HELP = (
-    "Ask in your own words. Each question is retrieved on its own, then explained.\n"
+    "Ask in your own words. Follow-ups can use earlier questions and sources.\n"
     "A findings filter is: outcome=open group=A statistic=percent timepoint=6-month\n"
+    "/ask QUESTION  search without the writer\n"
     "/sources   list indexed files\n"
     "/open N    open trace N and print the cited passage\n"
-    "/thread    print the turns this session still holds\n"
+    "/thread    show the current prompt window\n"
+    "/sessions  list local conversations\n"
+    "/resume NAME  switch to a saved conversation\n"
+    "/last      show the latest reply and sources\n"
+    "/history [before-id]  show committed turns\n"
+    "/new [NAME] start a fresh conversation\n"
     "/guide     how to start the model, ask, and open a citation\n"
     "/index     rebuild the catalog index\n"
     "/help      show this help\n"
     "/quit      leave\n"
 )
-BANNER = "catalog · /sources /open N /thread /guide /index /help /quit\n"
+BANNER = "catalog · /help /quit\n"
 PROMPT = "› "
-PROGRESS = "Working · retrieving the catalog"
+PROGRESS = "Working …"
 HOWTO = (
     "How to use this session\n"
     "\n"
@@ -34,6 +42,7 @@ HOWTO = (
     "Ask in your own words. A findings filter is optional:\n"
     "outcome=open group=A statistic=percent timepoint=6-month\n"
     "\n"
+    "Use /open N on Linux, Windows or macOS. On a Mac with links enabled,\n"
     "Cmd-click the path on a trace card to open the file. /open N opens that file\n"
     "and prints the cited passage. The explanation reads the pages around the passage.\n"
     "\n"
@@ -53,6 +62,9 @@ class Trace:
     locator: str
     label: str = ""
     target: str = ""
+    ref: SourceRef | None = None
+    snapshot_id: str | None = None
+    historical: bool = False
 
 
 @dataclass
@@ -90,48 +102,86 @@ def explanation_text(body: str, *, failed: bool = False) -> str:
     return paint("accent", "Explanation", bold=True) + "\n" + shown
 
 
-def run_chat(inputs, write, *, ask, sources, reindex, opener=None, thread=None) -> int:
+def run_chat(inputs, write, *, ask, sources, reindex, opener=None, thread=None, sessions=None, new=None,
+             initial_traces=(), revalidate=None, search=None, resume=None, last=None, history=None,
+             interactive=True, diagnostic=None) -> int:
     """Read lines until /quit or the iterator ends. Return 0."""
-    write(_banner())
-    traces: list[Trace] = []
-    write(_prompt())
+    diagnostic = diagnostic or write
+    if interactive:
+        write(_banner())
+        write(_prompt())
+    traces = list(initial_traces)
     try:
         for raw in inputs:
             line = raw.strip()
             if line == "/quit":
                 return 0
             if not line:
-                write(_prompt())
+                if interactive:
+                    write(_prompt())
                 continue
-            if line == "/help":
-                write(_help())
-            elif line == "/sources":
-                write(_ended(sources()))
-            elif line == "/index":
-                write(_ended(reindex()))
-            elif line == "/guide":
-                write(_ended(HOWTO))
-            elif line == "/thread":
-                text = thread() if thread is not None else "This session has no turns yet."
-                write(_ended(text))
-            elif line.startswith("/"):
-                traces = _command(line, traces, write, opener)
-            else:
-                progress = QueryProgress()
-                write(_ended(paint("dim", progress.start().rstrip("\n"))))
-                try:
-                    turn = ask(line)
-                except KeyboardInterrupt:
-                    progress.finish()
-                    return 0
-                except Exception as exc:
-                    progress.finish()
-                    write(f"{paint('bad', 'Error:')} {exc}\n")
-                else:
-                    progress.finish()
+            try:
+                if line == "/help":
+                    write(_help())
+                elif line == "/sources":
+                    write(_ended(sources()))
+                elif line == "/index":
+                    write(_ended(reindex()))
+                    if revalidate:
+                        traces = [revalidate(trace) for trace in traces]
+                elif line == "/guide":
+                    write(_ended(HOWTO))
+                elif line == "/sessions" and sessions:
+                    write(_ended(sessions()))
+                elif (line == "/new" or line.startswith("/new ")) and new:
+                    write(_ended(new(line[4:].strip())))
+                    traces = []
+                elif (line == "/resume" or line.startswith("/resume ")) and resume:
+                    name = line[7:].strip()
+                    if not name:
+                        raise ValueError("Usage: /resume NAME")
+                    turn = resume(name)
                     traces = list(turn.traces)
                     write(_ended(turn.text))
-            write(_prompt())
+                elif line == "/last" and last:
+                    turn = last()
+                    traces = list(turn.traces)
+                    write(_ended(turn.text))
+                elif (line == "/history" or line.startswith("/history ")) and history:
+                    token = line[8:].strip()
+                    if token and (not token.isascii() or not token.isdecimal()):
+                        raise ValueError("Usage: /history [before-id]")
+                    write(_ended(history(int(token) if token else None)))
+                elif line == "/thread":
+                    text = thread() if thread is not None else "This session has no turns yet."
+                    write(_ended(text))
+                elif line.startswith("/ask ") and search:
+                    write(_ended(search(line[5:].strip()).text))
+                elif line.startswith("/"):
+                    traces = _command(line, traces, write, opener, revalidate)
+                else:
+                    progress = QueryProgress()
+                    if interactive:
+                        write(_ended(paint("dim", progress.start().rstrip("\n"))))
+                    try:
+                        turn = ask(line)
+                    except KeyboardInterrupt:
+                        progress.finish()
+                        return 0
+                    except SessionConflict as exc:
+                        progress.finish()
+                        diagnostic(f"{exc}\nQuestion: {line}\n")
+                    except Exception as exc:
+                        progress.finish()
+                        diagnostic(f"{paint('bad', 'Error:')} {exc}\n")
+                    else:
+                        progress.finish()
+                        traces = list(turn.traces)
+                        write(_ended(turn.text))
+            except (OSError, RuntimeError, ValueError) as exc:
+                diagnostic(f"{exc}\n")
+            if interactive:
+                write(_prompt())
     except KeyboardInterrupt:
         return 0
     return 0
@@ -221,7 +271,7 @@ def format_sources(manifest: dict) -> str:
     return "\n".join(lines)
 
 
-def _command(line: str, traces: list[Trace], write, opener=None) -> list[Trace]:
+def _command(line: str, traces: list[Trace], write, opener=None, revalidate=None) -> list[Trace]:
     parts = line.split()
     if parts[0] != "/open":
         write("Unknown command. /help lists them.\n")
@@ -237,6 +287,8 @@ def _command(line: str, traces: list[Trace], write, opener=None) -> list[Trace]:
         write(f"There is no trace {number}. The last answer has {len(traces)}.\n")
         return traces
     trace = traces[number - 1]
+    if revalidate:
+        trace = traces[number - 1] = revalidate(trace)
     write(open_document(trace))
     if not trace.target:
         write("No file for this trace.\n")
@@ -250,13 +302,24 @@ def _command(line: str, traces: list[Trace], write, opener=None) -> list[Trace]:
     return traces
 
 
+def trace_lines(traces: list[Trace]) -> str:
+    """Use the same numbering for the prompt, clickable sources and /open."""
+    lines = []
+    for n, trace in enumerate(traces, 1):
+        source = osc8(trace.target, trace.source) if links_enabled() else trace.source
+        status = "Historical" if trace.historical else "Read"
+        lines.append(f"[{n}] {status} {trace.locator} · {source}")
+    return "\n".join(lines)
+
+
 def open_document(trace: Trace) -> str:
     """Document pane. The passage is plain; the source is a link when enabled."""
     source = paint("accent", trace.source)
     if links_enabled() and trace.target:
         source = osc8(trace.target, source)
     locator = paint("dim", " · " + trace.locator) if trace.locator else ""
-    heading = paint("accent", "Document", bold=True)
+    title = "Historical passage · source changed or unavailable" if trace.historical else "Document"
+    heading = paint("accent", title, bold=True)
     return f"{heading}\n{source}{locator}\n{trace.text}\n"
 
 

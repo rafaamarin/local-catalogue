@@ -252,7 +252,7 @@ class RequestTest(unittest.TestCase):
                 set(payload),
                 {"model", "messages", "max_tokens", "chat_template_kwargs"},
             )
-            self.assertEqual(payload["max_tokens"], 512)
+            self.assertEqual(payload["max_tokens"], 1500)
             self.assertEqual(
                 payload["chat_template_kwargs"],
                 {"enable_thinking": False},
@@ -270,7 +270,7 @@ class RequestTest(unittest.TestCase):
                 patch("httpx.get") as get,
                 patch("httpx.post", return_value=response) as post,
             ):
-                self.assertEqual(complete_chat("system text", "user text"), "grounded")
+                self.assertEqual(complete_chat("system text", "user text").text, "grounded")
             turn.assert_not_called()
             get.assert_not_called()
             post.assert_called_once_with(
@@ -327,13 +327,13 @@ class RequestTest(unittest.TestCase):
                 patch("httpx.get", return_value=models) as get,
                 patch("httpx.post", return_value=response) as post,
             ):
-                self.assertEqual(complete_chat("system text", "user text"), "grounded")
+                self.assertEqual(complete_chat("system text", "user text").text, "grounded")
         turn.assert_not_called()
         get.assert_called_once_with("http://127.0.0.1:8080/v1/models", timeout=5)
         post.assert_called_once()
         body = post.call_args.kwargs["json"]
         self.assertEqual(body["model"], "/cache/example-writer")
-        self.assertEqual(body["max_tokens"], 512)
+        self.assertEqual(body["max_tokens"], 1500)
         self.assertEqual(
             body["messages"],
             [
@@ -360,12 +360,12 @@ class RequestTest(unittest.TestCase):
                 patch("httpx.get", return_value=models) as get,
                 patch("httpx.post", return_value=response) as post,
             ):
-                self.assertEqual(complete_chat("system text", "user text"), "grounded")
+                self.assertEqual(complete_chat("system text", "user text").text, "grounded")
         get.assert_called_once_with("http://127.0.0.1:11434/v1/models", timeout=5)
         post.assert_called_once()
         self.assertEqual(post.call_args.args[0], chat)
         self.assertEqual(post.call_args.kwargs["json"]["model"], "your-writer-model")
-        self.assertEqual(post.call_args.kwargs["json"]["max_tokens"], 512)
+        self.assertEqual(post.call_args.kwargs["json"]["max_tokens"], 1500)
 
     def test_unset_model_and_down_server_does_not_post(self) -> None:
         with patch.dict(
@@ -627,7 +627,8 @@ class ReadingPromptTest(unittest.TestCase):
         self.assertEqual(lines, "Read p. 1 · missing.pdf")
 
     def test_reading_prompt_names_the_two_cases(self) -> None:
-        self.assertIn("health, and wellness", READING)
+        self.assertNotIn("health, and wellness", READING)
+        self.assertIn("Combine evidence", READING)
         self.assertIn("two readings", READING)
         self.assertIn("would change the answer", READING)
         self.assertIn("Do not diagnose and do not recommend treatment.", READING)
@@ -653,15 +654,14 @@ class ReadingPromptTest(unittest.TestCase):
         self.assertIn("17%", dropped)
         self.assertNotIn("24", dropped)
 
-    def test_failed_load_uses_the_anchor_and_loads_each_source_once(self) -> None:
+    def test_failed_load_is_visible_and_each_source_loads_once(self) -> None:
         anchor = hit("ONLY", locator="p. 3", chunk_id="a", source="a.pdf")
 
         def boom(_path: str) -> list[Hit]:
             raise OSError("locked")
 
-        failed = catalog_readings([anchor], boom)
-        self.assertEqual(failed[0].text, "ONLY")
-        self.assertEqual(failed[0].span, "p. 3")
+        with self.assertRaisesRegex(OSError, "locked"):
+            catalog_readings([anchor], boom)
 
         calls: list[str] = []
 
@@ -678,7 +678,7 @@ class ReadingPromptTest(unittest.TestCase):
         ]
         readings = catalog_readings(anchors, load)
         self.assertEqual(calls, ["a.pdf"])
-        self.assertEqual([item.span for item in readings], ["p. 2-3", "p. 2-3"])
+        self.assertEqual([item.span for item in readings], ["p. 2", "p. 3"])
 
     def test_draft_reading_places_the_read_line_before_the_paragraph(self) -> None:
         reading = Reading("a.pdf", "p. 4-6", "body")
@@ -732,15 +732,14 @@ class ThreadWindowTest(unittest.TestCase):
             "Cited:",
         )
 
-    def test_five_turns_keep_the_latest_four(self) -> None:
-        from src.rag.draft import TURN_WINDOW, Earlier, fit_turns
+    def test_budget_allows_more_than_four_short_turns(self) -> None:
+        from src.rag.draft import Earlier, fit_turns
 
         turns = [Earlier(f"question {index}", "answer", ("c",)) for index in range(5)]
         fitted = fit_turns(turns)
-        self.assertEqual(TURN_WINDOW, 4)
         self.assertEqual(
             [turn.question for turn in fitted],
-            ["question 1", "question 2", "question 3", "question 4"],
+            ["question 0", "question 1", "question 2", "question 3", "question 4"],
         )
 
     def test_two_turns_one_character_over_the_cap_drop_the_oldest(self) -> None:
@@ -775,12 +774,12 @@ class ThreadWindowTest(unittest.TestCase):
         longer = Earlier("question", answer[: len(fitted[0].answer) + 1], ("c",))
         self.assertGreater(len(earlier_block([longer])), THREAD_CAP)
 
-    def test_a_question_longer_than_the_cap_stores_an_empty_answer(self) -> None:
+    def test_a_question_larger_than_the_prompt_window_stays_out_of_it(self) -> None:
         from src.rag.draft import Earlier, fit_turns
 
         question = "q" * 5000
-        fitted = fit_turns([Earlier(question, "answer text", ("id",))])
-        self.assertEqual(fitted, [Earlier(question, "", ("id",))])
+        fitted = fit_turns([Earlier(question, "answer text", ("id",))], 1000)
+        self.assertEqual(fitted, [])
 
     def test_thread_text_is_the_block_or_the_empty_line(self) -> None:
         from src.rag.draft import Earlier, earlier_block, thread_text

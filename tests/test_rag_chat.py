@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import os
+import subprocess
+import sys
 import unittest
 from unittest.mock import patch
 
@@ -19,11 +21,92 @@ from src.rag.chat import (
     plain_prose,
     run_chat,
 )
+from src.rag.draft import Completion
 from src.rag.theme import paint, set_enabled, terminal_color, visible_width
 
 
 def _trace(label: str) -> Trace:
     return Trace(text=f"full {label}", source=f"{label}.pdf", locator="p. 1")
+
+
+class SessionNavigationTest(unittest.TestCase):
+    def test_pipe_has_no_prompt_echo_or_ansi(self):
+        import subprocess
+        import sys
+        code = """
+import sys
+from src.rag.chat import Turn, run_chat
+run_chat(sys.stdin, sys.stdout.write, ask=lambda q: Turn("answer", []),
+         sources=str, reindex=str, interactive=False, diagnostic=sys.stderr.write)
+"""
+        result = subprocess.run([sys.executable, "-c", code], input="private query\n/quit\n",
+                                capture_output=True, check=True, text=True)
+        self.assertEqual(result.stdout, "answer\n")
+        self.assertEqual(result.stderr, "")
+
+    def test_failed_resume_preserves_active_session(self):
+        import tempfile
+        from pathlib import Path
+        from src.rag.session import Session
+
+        with tempfile.TemporaryDirectory() as tmp:
+            session = Session(Path(tmp) / "db", "active")
+            with self.assertRaisesRegex(ValueError, "No local session"):
+                session.resume("absent")
+            self.assertEqual(session.name, "active")
+
+    def test_history_pages_past_zero_prompt_budget(self):
+        import tempfile
+        from pathlib import Path
+        from src.rag.draft import Earlier
+        from src.rag.session import Session
+
+        with tempfile.TemporaryDirectory() as tmp:
+            session = Session(Path(tmp) / "db", "active", 0)
+            for i in range(13):
+                session.remember(Earlier(f"question {i}", f"answer {i}", ()))
+            self.assertEqual(session.turns, [])
+            page = session.history(limit=10)
+            self.assertEqual(page[0][1].answer, "answer 12")
+            rest = session.history(before=page[-1][0], limit=10)
+            self.assertEqual([turn.answer for _, turn in rest], ["answer 2", "answer 1", "answer 0"])
+
+    def test_switch_does_not_leak_previous_traces(self):
+        output = []
+        initial = [Trace("original private text", "old", "p. 1")]
+        run_chat(["/resume other", "/open 1", "/last"], output.append, ask=self.fail,
+                 sources=self.fail, reindex=self.fail, initial_traces=initial,
+                 resume=lambda name: Turn(f"Resumed {name}", []),
+                 last=lambda: Turn("No committed turns.", []))
+        text = "".join(output)
+        self.assertIn("Resumed other", text)
+        self.assertNotIn("original private text", text)
+        self.assertIn("No committed turns", text)
+
+
+class WarmSearchTest(unittest.TestCase):
+    def test_search_only_loads_once_for_distinct_questions(self):
+        from src.rag.__main__ import _interactive_chat
+        from src.rag.engine import Answer, Hit
+        from src.rag.options import Options
+        from pathlib import Path
+        from io import StringIO
+
+        with (patch.object(Path, "exists", return_value=True),
+              patch("src.rag.engine.read_manifest", return_value={}),
+              patch("src.rag.engine.require_current_index"),
+              patch("src.rag.engine.answer_question", return_value=Answer(
+                  "Matched evidence", [Hit("a", "source.txt", "text", "lines:1-1",
+                                           "Matched evidence", .8)], True, "en")) as search,
+              patch("src.rag.__main__.Session") as session,
+              patch("src.rag.__main__.completion_model") as writer,
+              patch("sys.stdin", StringIO("first\n/ask second\n/quit\n")),
+              patch("sys.stdout", new_callable=StringIO) as stdout):
+            _interactive_chat(None, Options(), search_only=True)
+        self.assertEqual([call.args[0] for call in search.call_args_list], ["first", "second"])
+        self.assertIn("Matched evidence", stdout.getvalue())
+        writer.assert_not_called()
+        session.assert_not_called()
 
 
 class ChatLoopTest(unittest.TestCase):
@@ -405,10 +488,10 @@ class OpenFileTest(unittest.TestCase):
         from src.rag.chat import HOWTO
 
         self.assertIn("/open N    open trace N and print the cited passage", HELP)
-        self.assertIn("/thread    print the turns this session still holds", HELP)
+        self.assertIn("/thread    show the current prompt window", HELP)
         self.assertEqual(
             BANNER,
-            "catalog · /sources /open N /thread /guide /index /help /quit\n",
+            "catalog · /help /quit\n",
         )
         self.assertIn(
             "/thread prints the turns this session still holds and does not call the model.",
@@ -421,3 +504,40 @@ class OpenFileTest(unittest.TestCase):
             "the pages around the cited passage.",
             HOWTO,
         )
+
+
+class TerminalTest(unittest.TestCase):
+    def test_local_open_uses_the_platform_handler_without_a_shell(self):
+        from unittest.mock import patch
+        from src.rag.__main__ import _open_target
+
+        for system, command in (("linux", "xdg-open"), ("darwin", "open")):
+            with patch("sys.platform", system), patch("subprocess.run") as run:
+                _open_target("file:///tmp/star%20chart.pdf")
+                run.assert_called_once_with([command, "/tmp/star chart.pdf"], check=True)
+        with patch("sys.platform", "win32"), patch("os.startfile", create=True) as start:
+            _open_target("file:///C:/star%20chart.pdf")
+            self.assertTrue(start.call_args.args[0].endswith("star chart.pdf"))
+        with self.assertRaises(OSError):
+            _open_target("file://other-host/folder/report.pdf")
+
+    def test_answer_is_compact_and_open_matches_all_prompt_evidence(self):
+        from unittest.mock import patch
+        from src.rag.engine import Hit
+        from src.rag.__main__ import _chat_turn
+
+        hit = Hit("h", "orbits.pdf", "pdf", "p. 2", "Orbital motion.", 0.9)
+        neighbor = Hit("n", "orbits.pdf", "pdf", "p. 3", "More details here.", 0.7)
+        with (patch("src.rag.engine.retrieve", return_value=[hit]),
+              patch("src.rag.engine.file_chunks", return_value=[hit, neighbor]),
+              patch("src.rag.__main__.complete_chat", return_value=Completion("Orbital motion [1]."))):
+            turn = _chat_turn("Explain orbital motion.")
+        self.assertIn("[1] Read p. 2-3", turn.text)
+        self.assertNotIn(neighbor.chunk_text, turn.text)
+        self.assertIn(neighbor.chunk_text, turn.traces[0].text)
+
+    def test_http_errors_omit_urls(self):
+        import httpx
+        from src.rag.__main__ import _writer_failure
+
+        self.assertNotIn("localhost", _writer_failure(httpx.ConnectError("http://localhost/")))

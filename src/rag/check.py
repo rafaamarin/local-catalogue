@@ -21,18 +21,22 @@ QUESTION = "What figure is in the sample note?"
 def run_check() -> None:
     with tempfile.TemporaryDirectory(dir=ROOT) as tmp:
         tmp_path = Path(tmp)
-        previous_db = engine.DB_PATH
-        previous_manifest = engine.MANIFEST_PATH
+        previous = (engine.DB_PATH, engine.MANIFEST_PATH, engine.INDEX_DIR,
+                    engine._QUERY_MEMORY, engine._snapshot)
         engine.DB_PATH = tmp_path / "catalog.duckdb"
         engine.MANIFEST_PATH = tmp_path / "manifest.json"
+        engine.INDEX_DIR = tmp_path
+        engine._QUERY_MEMORY = {}
+        engine._snapshot = None
         try:
             manifest = index_catalog(rebuild=True, data_dir=DATA_EXAMPLE)
             assert int(manifest["chunk_count"]) > 0
             assert manifest["model_name"] == embedding_model()
             answer = answer_question(QUESTION, k=4)
         finally:
-            engine.DB_PATH = previous_db
-            engine.MANIFEST_PATH = previous_manifest
+            engine._close_snapshot()
+            (engine.DB_PATH, engine.MANIFEST_PATH, engine.INDEX_DIR,
+             engine._QUERY_MEMORY, engine._snapshot) = previous
     assert answer.hits, "retrieval returned no hits"
     assert any(FIGURE in hit.chunk_text for hit in answer.hits), [
         hit.chunk_text for hit in answer.hits

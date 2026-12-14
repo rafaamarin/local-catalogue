@@ -11,11 +11,11 @@ import textwrap
 from dataclasses import dataclass
 from pathlib import Path
 
-from src.rag.cite import catalog_target, osc8
+from src.rag.cite import exact_catalog_target, osc8
 from src.rag.engine import CLOSING, INSUFFICIENT, Answer, Hit, short_quote, supporting_hits
+from src.rag.ranking import Decision, LOW_CONFIDENCE
 from src.rag.theme import color_scope, links_enabled, paint, visible_width
 
-BAR_WIDTH = 10
 # short_quote keeps this many characters of left context before the anchor.
 QUOTE_FOCUS = 80
 
@@ -39,15 +39,19 @@ def render_ask(
             width = shutil.get_terminal_size(fallback=(80, 24)).columns
         width = max(40, int(width))
         lang = "es" if answer.language == "es" else "en"
-        title, traces = ("Respuesta", "Trazas") if lang == "es" else ("Answer", "Traces")
-        grounded = supporting_hits(question, answer.hits)[:2] if answer.sufficient else []
+        title, traces = ("Respuesta", "Trazas · orden híbrido") if lang == "es" else ("Answer", "Traces · Hybrid rank")
+        grounded = answer.shown_hits if answer.shown_hits is not None else (
+            supporting_hits(question, answer.hits) if answer.sufficient else [])
+        grounded = grounded[:2]
 
         lines = _wrap(question.strip(), width)
+        if answer.notice or answer.decision == Decision.LOW:
+            lines.extend(paint("warn", line) for line in (answer.notice or LOW_CONFIDENCE).splitlines())
         lines.append("")
         lines.extend(
             _box(
                 title,
-                _panel_body(question, grounded, lang, width - 4, answer.sufficient),
+                _panel_body(question, grounded, answer.hits, lang, width - 4, answer.sufficient),
                 width,
             )
         )
@@ -63,6 +67,7 @@ def render_ask(
 def _panel_body(
     question: str,
     grounded: list[Hit],
+    ranked: list[Hit],
     lang: str,
     inner: int,
     sufficient: bool,
@@ -80,7 +85,8 @@ def _panel_body(
             for line in _wrap_quote(_present_quote(hit.chunk_text, question), inner)
         )
         body.append(_Row(""))
-        body.append(_Row(_meta(hit.source_path, hit.locator, inner, hit.similarity), "dim"))
+        cosine = hit.similarity if hit in ranked else None
+        body.append(_Row(_meta(hit.source_path, hit.locator, inner, cosine), "dim"))
     body.append(_Row(""))
     body.extend(_Row(line) for line in _sentences(CLOSING[lang], inner))
     return body
@@ -96,9 +102,7 @@ def _card(
     prefix = f"{index}  "
     head = (
         paint("accent", str(index))
-        + "  "
-        + _bar(hit.similarity)
-        + f"  {hit.similarity:.2f}  "
+        + f"  cosine {hit.similarity:.2f}  "
         + paint("dim", hit.modality)
     )
     indent = " " * len(prefix)
@@ -116,7 +120,7 @@ def _linked_meta(path: str, locator: str, width: int, root: Path | None) -> str:
     plain = _meta(path, locator, width)
     if root is None or not links_enabled():
         return plain
-    _relative, uri = catalog_target(path, root)
+    _relative, uri = exact_catalog_target(path, root)
     if not uri:
         return plain
     label = _path_label(path, locator, width)
@@ -131,14 +135,6 @@ def _path_label(path: str, locator: str, width: int) -> str:
     if room >= 4:
         return _shorten_path(path, room)
     return _shorten_path(path, max(1, width))
-
-
-def _bar(score: float) -> str:
-    filled = round(max(0.0, min(1.0, score)) * BAR_WIDTH)
-    blocks = "█" * filled
-    track = "░" * (BAR_WIDTH - filled)
-    role = "good" if score >= 0.5 else "warn"
-    return paint(role, blocks) + paint("rule", track)
 
 
 def _present_quote(chunk_text: str, question: str) -> str:
@@ -181,7 +177,7 @@ def _clip(excerpt: str, width: int) -> str:
 
 
 def _meta(path: str, locator: str, width: int, similarity: float | None = None) -> str:
-    score = "" if similarity is None else f" · {similarity:.2f}"
+    score = "" if similarity is None else f" · cosine {similarity:.2f}"
     tail = f" · {locator}{score}"
     room = width - len(tail)
     if room >= 4:

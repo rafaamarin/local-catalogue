@@ -1,0 +1,71 @@
+"""Runtime budgets shared by the terminal commands."""
+from __future__ import annotations
+
+import argparse
+import os
+from dataclasses import dataclass, fields
+
+
+@dataclass(frozen=True)
+class Options:
+    k: int = 8
+    history_chars: int = 12000
+    evidence_chars: int = 24000
+    context_tokens: int = 32768
+    max_tokens: int = 1500
+    images: int = 0
+
+    @property
+    def input_bytes(self) -> int:
+        # Conservative for byte-level tokenizers. Reserve chat-template overhead.
+        return self.context_tokens - self.max_tokens - 128
+
+    def __post_init__(self):
+        if self.k < 1 or self.history_chars < 0 or self.evidence_chars < 1 or self.max_tokens < 1:
+            raise ValueError("Budgets must be positive. History may be zero.")
+        if self.images < 0:
+            raise ValueError("--images cannot be negative")
+        if self.input_bytes <= 0:
+            raise ValueError("Context must fit output tokens plus template and input.")
+
+
+_PROFILES = {
+    "cpu": Options(k=3, history_chars=2000, evidence_chars=4000, context_tokens=8192,
+                   max_tokens=256),
+    "mac": Options(),
+}
+
+
+def add_options(parser: argparse.ArgumentParser, *, search_only: bool = False) -> None:
+    parser.add_argument("--profile", choices=tuple(_PROFILES),
+                        help="writer budgets from RAG_PROFILE or this override")
+    for field in fields(Options):
+        if search_only and field.name != "k":
+            continue
+        name = field.name
+        env = "RAG_" + name.upper()
+        flags = ["--" + name.replace("_", "-")]
+        if name == "k":
+            flags.append("-k")
+        parser.add_argument(*flags, type=int, help=f"{env} (generic default {field.default})")
+
+
+def options(args: argparse.Namespace) -> Options:
+    name = getattr(args, "profile", None) or os.getenv("RAG_PROFILE")
+    if name and name not in _PROFILES:
+        raise ValueError("RAG_PROFILE must be cpu or mac.")
+    defaults = _PROFILES.get(name, Options())
+    selected = {}
+    for field in fields(Options):
+        flag = getattr(args, field.name, None)
+        env = "RAG_" + field.name.upper()
+        if flag is not None:
+            selected[field.name] = flag
+        elif env in os.environ:
+            try:
+                selected[field.name] = int(os.environ[env])
+            except ValueError:
+                raise ValueError(f"{env} must be an integer.") from None
+        else:
+            selected[field.name] = getattr(defaults, field.name)
+    return Options(**selected)

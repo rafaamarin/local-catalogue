@@ -11,12 +11,24 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import re
-from dataclasses import dataclass
+import shutil
+import uuid
+import warnings
+import tempfile
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass, replace
+from functools import lru_cache
 from pathlib import Path
+from threading import RLock
 
 import duckdb
+from filelock import FileLock, Timeout
+
+from src.rag.ranking import BM25, Decision, fuse, page_key, terms
 
 ROOT = Path(__file__).resolve().parents[2]
 DATA_DIR = ROOT / "data"
@@ -29,6 +41,13 @@ _EMBED_EXAMPLE = "org/your-embedding-model"
 # Asymmetric retrieval. Documents get the document prefix; questions get the QA prefix.
 QUERY_PROMPT = "QuestionAnswering"
 DOCUMENT_PROMPT = "Document"
+EMBED_PREFIXES = {
+    QUERY_PROMPT: "task: question answering | query: ",
+    DOCUMENT_PROMPT: "title: none | text: ",
+}
+INDEX_SCHEMA = 1
+CHUNKER_VERSION = 1
+RENDER_VERSION = 1
 
 # Long PDF sections still use the 1,400-character window in chunks.split_page.
 # Dataset tables group by study_label instead of that row window.
@@ -108,7 +127,7 @@ _SPANISH_HINTS = {
     "registra",
 }
 
-_MODEL: tuple[object, object] | None = None
+_MODEL: tuple[str, tuple[object, object]] | None = None
 
 
 @dataclass
@@ -136,6 +155,9 @@ class Answer:
     hits: list[Hit]
     sufficient: bool
     language: str
+    decision: Decision = Decision.ANSWER
+    notice: str = ""
+    shown_hits: list[Hit] | None = None
 
 
 def rel_path(path: Path) -> str:
@@ -206,7 +228,7 @@ def chunk_table(df: pd.DataFrame, source: str, modality: str) -> list[Chunk]:
 
 def chunk_pdf(path: Path, source: str) -> tuple[list[Chunk], list[dict[str, object]]]:
     import pymupdf
-    from src.rag.chunks import split_page
+    from src.rag.chunks import layout_chunks
 
     empty_pages: list[dict[str, object]] = []
     chunks: list[Chunk] = []
@@ -224,7 +246,7 @@ def chunk_pdf(path: Path, source: str) -> tuple[list[Chunk], list[dict[str, obje
                     }
                 )
                 continue
-            for locator, piece in split_page(text, page_number):
+            for locator, piece in layout_chunks(page.get_text("blocks"), page_number):
                 chunks.append(make_chunk(source, "pdf", locator, piece))
             for contact_index, window in enumerate(windows_around(text, EMAIL_RE)):
                 locator = f"page:{page_number}:contact:{contact_index}"
@@ -351,8 +373,7 @@ def collect_chunks(
                 skipped.append({"path": source, "reason": f"unsupported suffix {suffix or '(none)'}"})
                 continue
         except Exception as exc:
-            skipped.append({"path": source, "reason": f"{type(exc).__name__}: {exc}"})
-            continue
+            raise RuntimeError(f"Could not index {source}: {exc}") from exc
         chunks.extend(file_chunks)
         indexed.append(
             {
@@ -376,47 +397,94 @@ def embedding_model() -> str:
     return chosen
 
 
-def resolve_model_dir() -> str:
+def _digest(value: object) -> str:
+    canonical = json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return hashlib.sha256(canonical.encode()).hexdigest()
+
+
+def _file_hash(path: Path) -> str:
+    with path.open("rb") as file:
+        return hashlib.file_digest(file, "sha256").hexdigest()
+
+
+@lru_cache(maxsize=8)
+def _local_revision(files: tuple[tuple[Path, int, int, int], ...]) -> str:
+    return _digest([(path.name, _file_hash(path)) for path, *_ in files])
+
+
+@dataclass(frozen=True)
+class Embedder:
+    revision: str
+    path: Path
+
+    @property
+    def key(self) -> str:
+        return _digest([self.revision, EMBED_DIM, EMBED_PREFIXES,
+                        "text-fp32-mask-mean-l2-v1", _EMBED_MAX_TOKENS, _EMBED_CLIP_CHARS])
+
+
+def embedding_identity(*, revision: str | None = None, download: bool = False) -> Embedder:
     model = embedding_model()
-    slug = "models--" + model.replace("/", "--")
-    cache = Path.home() / ".cache/huggingface/hub" / slug / "snapshots"
-    if cache.is_dir():
-        snapshots = sorted(path for path in cache.iterdir() if path.is_dir())
-        if snapshots:
-            return str(snapshots[-1])
-    return model
+    path = Path(model).expanduser()
+    if path.is_dir():
+        # Only model/config/tokenizer artifacts influence the embedding identity.
+        files = sorted(file for file in path.iterdir()
+                       if file.is_file() and file.suffix in {".bin", ".json", ".model", ".safetensors",
+                                                            ".txt", ".tiktoken", ".vocab"})
+        fingerprints = []
+        for file in files:
+            stat = file.stat()
+            fingerprints.append((file, stat.st_ino, stat.st_size, stat.st_mtime_ns))
+        if not fingerprints:
+            raise RuntimeError("The local embedding directory has no model artifacts.")
+        return Embedder("local:" + _local_revision(tuple(fingerprints)), path)
+
+    from huggingface_hub import snapshot_download
+
+    commit = revision.removeprefix("hub:") if revision and revision.startswith("hub:") else None
+    try:
+        try:
+            snapshot = snapshot_download(model, revision=commit, local_files_only=True)
+        except (OSError, ValueError):
+            if not download:
+                raise
+            snapshot = snapshot_download(model, revision=commit)
+    except (OSError, ValueError):
+        raise RuntimeError("Embedding snapshot unavailable. Cache the configured model "
+                           "with Hub access, or rebuild with an available model.") from None
+    path = Path(snapshot)
+    if not re.fullmatch(r"[0-9a-f]{40}", path.name):
+        raise RuntimeError("Embedding model must resolve to an immutable Hub revision.")
+    return Embedder("hub:" + path.name, path)
 
 
-def get_model() -> tuple[object, object]:
+def get_model(identity: Embedder | None = None) -> tuple[object, object]:
+    identity = identity or embedding_identity()
     global _MODEL
-    if _MODEL is None:
+    if _MODEL is None or _MODEL[0] != identity.key:
         import torch
         from transformers import AutoConfig, AutoModel, AutoTokenizer
 
         os.environ["TOKENIZERS_PARALLELISM"] = "false"
-        path = resolve_model_dir()
-        local = Path(path).is_dir()
-        if local:
-            os.environ["HF_HUB_OFFLINE"] = "1"
-            os.environ["TRANSFORMERS_OFFLINE"] = "1"
+        path = str(identity.path)
         # Text tower only, float32, CPU. float16 returns NaNs. The
         # sentence-transformers loader also pulls the video processor.
         config = AutoConfig.from_pretrained(
             path,
             vision_config=None,
             audio_config=None,
-            local_files_only=local,
+            local_files_only=True,
         )
         model = AutoModel.from_pretrained(
             path,
             config=config,
             torch_dtype=torch.float32,
-            local_files_only=local,
+            local_files_only=True,
         )
         model.eval()
-        tokenizer = AutoTokenizer.from_pretrained(path, local_files_only=local)
-        _MODEL = (model, tokenizer)
-    return _MODEL
+        tokenizer = AutoTokenizer.from_pretrained(path, local_files_only=True)
+        _MODEL = (identity.key, (model, tokenizer))
+    return _MODEL[1]
 
 
 _EMBED_MAX_TOKENS = 8192
@@ -424,7 +492,9 @@ _EMBED_MAX_TOKENS = 8192
 # keeps 8192 tokens, so a prefix that already fills that window is the same vector.
 _EMBED_CLIP_CHARS = 32768
 _QUERY_CACHE_LIMIT = 128
-_QUERY_MEMORY: dict[tuple[str, str], list[float]] = {}
+_QUERY_MEMORY: dict[tuple[str, str, str], list[float]] = {}
+_QUERY_MEMORY_LOCK = RLock()
+_QUERY_CACHE_VERSION = 1
 
 
 def group_embed_indexes(
@@ -491,16 +561,14 @@ def _embed_prepared(model: object, tokenizer: object, raws: list[str], torch: ob
     return pooled.cpu().tolist()
 
 
-def embed_texts(texts: list[str], *, prompt_name: str) -> list[list[float]]:
+def embed_texts(texts: list[str], *, prompt_name: str,
+                identity: Embedder | None = None) -> list[list[float]]:
     import torch
 
     if not texts:
         return []
-    model, tokenizer = get_model()
-    prefix = {
-        QUERY_PROMPT: "task: question answering | query: ",
-        DOCUMENT_PROMPT: "title: none | text: ",
-    }[prompt_name]
+    model, tokenizer = get_model(identity)
+    prefix = EMBED_PREFIXES[prompt_name]
     groups = group_embed_indexes([len(text) for text in texts])
     rows: list[list[float] | None] = [None] * len(texts)
     done = 0
@@ -531,80 +599,212 @@ def _unpack_vector(payload: str) -> list[float] | None:
     import struct
 
     try:
-        raw = base64.b64decode(payload)
+        raw = base64.b64decode(payload, validate=True)
         count = len(raw) // 4
         if count * 4 != len(raw) or count != EMBED_DIM:
             return None
-        return list(struct.unpack(f"<{count}f", raw))
+        vector = list(struct.unpack(f"<{count}f", raw))
+        return vector if any(vector) and all(map(math.isfinite, vector)) else None
     except (ValueError, struct.error):
         return None
 
 
-def _read_query_cache(path: Path) -> dict[str, list[float]]:
-    if not path.is_file():
-        return {}
+def _read_cache_payload(path: Path, key: str) -> dict[str, str] | None:
+    """None protects a newer format. Other failures are disposable cache misses."""
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+    except (OSError, ValueError, RecursionError):
         return {}
-    if payload.get("model") != f"{embedding_model()}:{EMBED_DIM}":
+    if not isinstance(payload, dict):
         return {}
+    version = payload.get("version")
+    if isinstance(version, int) and version > _QUERY_CACHE_VERSION:
+        return None
     items = payload.get("items")
-    if not isinstance(items, dict):
+    if version != _QUERY_CACHE_VERSION or payload.get("embedding_key") != key or not isinstance(items, dict):
         return {}
-    found: dict[str, list[float]] = {}
-    for key, packed in items.items():
-        if not isinstance(key, str) or not isinstance(packed, str):
-            continue
-        vector = _unpack_vector(packed)
-        if vector is not None:
-            found[key] = vector
-    return found
+    if len(items) > _QUERY_CACHE_LIMIT:
+        return {}
+    return {digest: packed for digest, packed in items.items()
+            if re.fullmatch(r"[0-9a-f]{64}", digest) and isinstance(packed, str)}
 
 
-def _write_query_cache(path: Path, items: dict[str, list[float]]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    payload = {
-        "model": f"{embedding_model()}:{EMBED_DIM}",
-        "items": {key: _pack_vector(value) for key, value in items.items()},
-    }
-    temporary = path.with_suffix(".json.tmp")
-    temporary.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
-    temporary.replace(path)
+def _read_query_cache(path: Path, key: str | None = None) -> dict[str, list[float]]:
+    return {digest: vector for digest, packed in
+            (_read_cache_payload(path, key or embedding_identity().key) or {}).items()
+            if (vector := _unpack_vector(packed)) is not None}
 
 
-def cached_query_vector(question: str, path: Path | None = None) -> list[float]:
-    """Return the query vector. A repeat question skips the embedder."""
+def _write_query_cache(path: Path, items: dict[str, str], key: str) -> None:
+    payload = {"version": _QUERY_CACHE_VERSION, "embedding_key": key, "items": items}
+    with tempfile.TemporaryDirectory(dir=path.parent) as tmp:
+        temporary = Path(tmp) / path.name
+        temporary.write_text(json.dumps(payload), encoding="utf-8")
+        temporary.replace(path)
+
+
+def cached_query_vector(question: str, path: Path | None = None, *, identity: Embedder | None = None) -> list[float]:
+    """Cache only the vector for the exact search text and embedding identity."""
     path = path or _query_cache_path()
-    memory_key = (str(path), question)
-    cached = _QUERY_MEMORY.get(memory_key)
+    identity = identity or embedding_identity()
+    key = identity.key
+    digest = hashlib.sha256(question.encode()).hexdigest()
+    memory_key = (str(path.resolve()), key, digest)
+    with _QUERY_MEMORY_LOCK:
+        cached = _QUERY_MEMORY.get(memory_key)
     if cached is not None:
         return cached
-    items = _read_query_cache(path)
-    found = items.get(question)
-    if found is not None:
-        _QUERY_MEMORY[memory_key] = found
-        return found
-    vector = embed_texts([question], prompt_name=QUERY_PROMPT)[0]
-    items.pop(question, None)
-    items[question] = vector
-    while len(items) > _QUERY_CACHE_LIMIT:
-        dropped, _ = items.popitem(last=False)
-        _QUERY_MEMORY.pop((str(path), dropped), None)
-    _write_query_cache(path, items)
-    _QUERY_MEMORY[memory_key] = vector
+    payload = _read_cache_payload(path, key)
+    vector = _unpack_vector((payload or {}).get(digest, ""))
+    if vector is None:
+        vector = embed_texts([question], prompt_name=QUERY_PROMPT, identity=identity)[0]
+        packed = _pack_vector(vector)
+        if _unpack_vector(packed) is None:
+            raise RuntimeError("Embedding produced a zero or invalid query vector.")
+        if payload is not None:
+            try:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                with FileLock(path.with_suffix(".write.lock"), timeout=0.15):
+                    latest = _read_cache_payload(path, key)
+                    if latest is not None:
+                        latest = {d: v for d, v in latest.items() if _unpack_vector(v) is not None}
+                        latest.pop(digest, None)
+                        latest[digest] = packed
+                        while len(latest) > _QUERY_CACHE_LIMIT:
+                            del latest[next(iter(latest))]
+                        _write_query_cache(path, latest, key)
+            except (OSError, Timeout):
+                pass
+    with _QUERY_MEMORY_LOCK:
+        _QUERY_MEMORY[memory_key] = vector
+        while len(_QUERY_MEMORY) > _QUERY_CACHE_LIMIT:
+            del _QUERY_MEMORY[next(iter(_QUERY_MEMORY))]
     return vector
 
 
+@dataclass
+class _Snapshot:
+    key: tuple[Path, int, int]
+    db: duckdb.DuckDBPyConnection | None = None
+    lexicon: BM25 | None = None
+    readers: int = 0
+
+
+_snapshot: _Snapshot | None = None
+_snapshot_lock = RLock()
+
+
+def _close_snapshot() -> None:
+    global _snapshot
+    with _snapshot_lock:
+        if _snapshot and _snapshot.readers:
+            return
+        if _snapshot and _snapshot.db is not None:
+            _snapshot.db.close()
+        _snapshot = None
+
+
+@dataclass
+class CatalogRead:
+    db: duckdb.DuckDBPyConnection | None = None
+    snapshot: _Snapshot | None = None
+    manifest: dict | None = None
+    identity: Embedder | None = None
+
+    def open(self) -> duckdb.DuckDBPyConnection:
+        if self.db is None:
+            with _snapshot_lock:
+                self.db = connect(read_only=True)
+                self.snapshot = _snapshot
+                if self.snapshot:
+                    self.snapshot.readers += 1
+        return self.db
+
+    def close(self) -> None:
+        if self.db is not None:
+            with _snapshot_lock:
+                self.db.close()
+                if self.snapshot:
+                    self.snapshot.readers -= 1
+
+
+_pinned: ContextVar[CatalogRead | None] = ContextVar("catalog_read", default=None)
+
+
+@contextmanager
+def catalog_read():
+    """Pin a lazy reader across searches, neighborhood reads and image selection."""
+    current = _pinned.get()
+    if current is not None:
+        yield current
+        return
+    read = CatalogRead()
+    token = _pinned.set(read)
+    try:
+        yield read
+    finally:
+        _pinned.reset(token)
+        read.close()
+
+
+@contextmanager
+def read_cursor():
+    current = _pinned.get()
+    if current is not None:
+        yield current.open()
+    else:
+        with connect(read_only=True) as cursor:
+            yield cursor
+
+
+class IndexDamaged(RuntimeError):
+    def __init__(self):
+        super().__init__(f"Unreadable catalog preserved at {DB_PATH}. "
+                         "Rebuild with python -m src.rag index --data <verified-scope>.")
+
+
+def _open_catalog():
+    try:
+        return duckdb.connect(str(DB_PATH), read_only=True)
+    except duckdb.Error as exc:
+        if "lock" in str(exc).lower() or "permission" in str(exc).lower():
+            raise RuntimeError("Cannot access the catalog database. Close conflicting readers "
+                               "or check permissions, then retry.") from None
+        _close_snapshot()
+        raise IndexDamaged() from None
+
+
 def connect(read_only: bool = False) -> duckdb.DuckDBPyConnection:
-    INDEX_DIR.mkdir(parents=True, exist_ok=True)
-    return duckdb.connect(str(DB_PATH), read_only=read_only)
+    """Give each read a disposable cursor on the current published snapshot."""
+    global _snapshot
+    if not read_only:
+        _close_snapshot()
+        DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+        return duckdb.connect(str(DB_PATH))
+    with _snapshot_lock:
+        stat = DB_PATH.stat()
+        key = (DB_PATH, stat.st_ino, stat.st_mtime_ns)
+        if _snapshot is None or _snapshot.key != key:
+            if _snapshot and _snapshot.readers:
+                raise RuntimeError("Catalog changed during an active read. Retry shortly.")
+            _close_snapshot()
+            _snapshot = _Snapshot(key)
+        if os.name == "nt":  # An open file could prevent replacement by another process.
+            return _open_catalog()
+        if _snapshot.db is None:
+            opened = _open_catalog()
+            stat = DB_PATH.stat()
+            if key != (DB_PATH, stat.st_ino, stat.st_mtime_ns):
+                opened.close()
+                _close_snapshot()
+                raise RuntimeError("Catalog changed while opening. Retry the question.")
+            _snapshot.db = opened
+        return _snapshot.db.cursor()
 
 
 def file_chunks(source_path: str) -> list[Hit]:
     """Full stored text for one source. Similarity is 0. No embedding lookup."""
-    con = connect(read_only=True)
-    try:
+    with read_cursor() as con:
         rows = con.execute(
             """
             SELECT chunk_id, source_path, modality, locator, chunk_text
@@ -613,8 +813,6 @@ def file_chunks(source_path: str) -> list[Hit]:
             """,
             [source_path],
         ).fetchall()
-    finally:
-        con.close()
     return [
         Hit(
             chunk_id=str(row[0]),
@@ -641,38 +839,213 @@ def stored_chunk_count() -> int:
         con.close()
 
 
-def require_current_index(manifest: dict) -> None:
-    name = manifest.get("model_name")
-    dim = manifest.get("embedding_dim")
+def _snapshot_id(manifest: dict) -> str:
+    return _digest({key: manifest[key] for key in (
+        "data_dir", "inputs", "embedding_key", "chunker_version", "render_version",
+    )})
+
+
+def require_current_index(manifest: dict) -> Embedder:
+    scope = manifest.get("data_dir")
+    command = f"Run: python -m src.rag index --data {scope or '<catalog-directory>'}"
+    name, dim = manifest.get("model_name"), manifest.get("embedding_dim")
     expected = embedding_model()
-    if name == expected and dim == EMBED_DIM:
+    if name != expected or dim != EMBED_DIM:
+        raise RuntimeError(f"Index was built with {name} ({dim} dimensions). {command}")
+    version = manifest.get("schema_version")
+    if version is None:
+        raise RuntimeError(f"Index is missing an embedding identity. {command}")
+    if version != INDEX_SCHEMA:
+        raise RuntimeError("Unsupported catalog schema. Use a compatible catalog version.")
+    if (manifest.get("chunker_version") != CHUNKER_VERSION or
+            manifest.get("render_version") != RENDER_VERSION):
+        raise RuntimeError(f"Index pipeline changed. {command}")
+    inputs = manifest.get("inputs")
+    revision = manifest.get("embedding_revision")
+    count = manifest.get("chunk_count")
+    if (not isinstance(scope, str) or not scope or not isinstance(inputs, dict)
+            or not isinstance(revision, str) or not isinstance(count, int) or count <= 0
+            or not isinstance(manifest.get("embedding_key"), str)
+            or not all(isinstance(path, str) and isinstance(digest, str) and
+                       re.fullmatch(r"[0-9a-f]{64}", digest) for path, digest in inputs.items())
+            or manifest.get("snapshot_id") != _snapshot_id(manifest)):
+        raise RuntimeError(f"Index metadata is inconsistent. {command}")
+    identity = embedding_identity(revision=revision)
+    if identity.revision != revision or identity.key != manifest["embedding_key"]:
+        raise RuntimeError(f"Index embedding identity changed. {command}")
+    return identity
+
+
+def input_fingerprints(data_dir: Path) -> dict[str, str]:
+    paths = iter_catalog_files(data_dir)
+    scope = ROOT / "data/processed/literature_catalog.csv"
+    if scope.is_file() and scope not in paths:
+        paths.append(scope)
+    hashes = {}
+    for path in paths:
+        hashes[rel_path(path)] = _file_hash(path)
+    return hashes
+
+
+def read_manifest(con=None) -> dict:
+    """Metadata lives in the same snapshot as the vectors."""
+    if con is None:
+        with connect(read_only=True) as db:
+            return read_manifest(db)
+    try:
+        rows = con.execute("SELECT payload FROM catalog_metadata").fetchall()
+        if len(rows) == 1:
+            payload = json.loads(rows[0][0])
+            if isinstance(payload, dict):
+                return payload
+    except (duckdb.Error, ValueError, TypeError):
+        pass
+    raise IndexDamaged()
+
+
+def _sync_directory(path: Path) -> None:
+    if os.name == "nt":
         return
-    raise RuntimeError(
-        f"Index was built with {name} ({dim} dimensions). "
-        f"This build expects {expected} ({EMBED_DIM} dimensions). "
-        "Run: python -m src.rag index"
-    )
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def _validate_staged(path: Path, manifest: dict) -> None:
+    with duckdb.connect(str(path), read_only=True) as db:
+        if read_manifest(db) != manifest:
+            raise RuntimeError("Staged catalog metadata differs from the build.")
+        count, invalid, minimum = db.execute(f"""
+            SELECT count(*), count(*) FILTER (
+                WHERE array_length(embedding) <> {EMBED_DIM}
+                   OR list_count(list_filter(embedding, lambda v: v IS NULL OR NOT isfinite(v))) > 0),
+                min(array_cosine_similarity(embedding, embedding)) FROM chunks
+        """).fetchone()
+        if count != manifest["chunk_count"] or invalid or not 0.99 <= float(minimum or 0) <= 1.01:
+            raise RuntimeError("Staged catalog failed its vector integrity check.")
+        db.execute("SELECT length(hex(jpeg)) FROM page_images LIMIT 1").fetchone()
+
+
+def _preserve_damaged() -> None:
+    target = DB_PATH.parent / f"{DB_PATH.name}.recovery-{uuid.uuid4().hex}"
+    target.mkdir(mode=0o700)
+    wal = DB_PATH.with_suffix(DB_PATH.suffix + ".wal")
+    for path in (DB_PATH, wal):
+        if path.is_file():
+            saved = target / path.name
+            shutil.copyfile(path, saved)
+            with saved.open("rb") as file:
+                os.fsync(file.fileno())
+    _sync_directory(target)
+    _sync_directory(target.parent)
+    wal.unlink(missing_ok=True)
 
 
 def index_catalog(rebuild: bool = True, data_dir: Path | None = None) -> dict[str, object]:
-    if not rebuild and MANIFEST_PATH.exists() and DB_PATH.exists():
-        manifest = json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
-        stored = stored_chunk_count()
-        if int(manifest.get("chunk_count", 0)) == stored and stored > 0:
-            require_current_index(manifest)
+    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        with FileLock(DB_PATH.parent / ".publish.lock", timeout=5):
+            return _index_catalog(rebuild, data_dir)
+    except Timeout:
+        raise RuntimeError("Another catalog build is in progress. Retry when it finishes.") from None
+
+
+def _index_catalog(rebuild: bool, data_dir: Path | None) -> dict[str, object]:
+    damaged = False
+    manifest = None
+    if DB_PATH.exists():
+        try:
+            manifest = read_manifest()
+        except IndexDamaged:
+            if data_dir is None or not rebuild:
+                raise
+            damaged = True
+    if manifest is not None and manifest.get("schema_version", 0) not in (0, INDEX_SCHEMA):
+        raise RuntimeError("Unsupported catalog schema. Use a compatible catalog version.")
+    if not rebuild and manifest is not None:
+        require_current_index(manifest)
+        data_dir = data_dir or ROOT / manifest.get("data_dir", "data")
+        if (manifest["chunk_count"] == stored_chunk_count() > 0
+                and manifest.get("layout") == "blocks" and manifest.get("page_images")
+                and manifest.get("inputs") == input_fingerprints(data_dir)):
             return manifest
-    data_dir = data_dir or DATA_DIR
+    data_dir = data_dir or (ROOT / manifest["data_dir"] if manifest and manifest.get("data_dir") else DATA_DIR)
+    inputs = input_fingerprints(data_dir)
     chunks, indexed, skipped, empty_pages = collect_chunks(data_dir)
     if not chunks:
         raise RuntimeError(f"no chunks produced from {data_dir}")
+    identity = embedding_identity(download=True)
     print(f"embedding {len(chunks)} chunks with {embedding_model()}")
     vectors = embed_texts(
         [chunk.chunk_text for chunk in chunks],
-        prompt_name=DOCUMENT_PROMPT,
+        prompt_name=DOCUMENT_PROMPT, identity=identity,
     )
-    con = connect()
-    try:
-        con.execute("DROP TABLE IF EXISTS chunks")
+    counts: dict[str, int] = {}
+    for item in indexed:
+        modality = str(item["modality"])
+        counts[modality] = counts.get(modality, 0) + 1
+    manifest: dict[str, object] = {
+        "schema_version": INDEX_SCHEMA,
+        "embedding_key": identity.key,
+        "embedding_revision": identity.revision,
+        "chunker_version": CHUNKER_VERSION,
+        "render_version": RENDER_VERSION,
+        "model_name": embedding_model(),
+        "embedding_dim": EMBED_DIM,
+        "similarity": "array_cosine_similarity",
+        "vector_db": "duckdb",
+        "vector_db_path": DB_PATH.relative_to(ROOT).as_posix(),
+        "chunk_count": len(chunks),
+        "counts_by_modality": counts,
+        "files_indexed": indexed,
+        "files_skipped": skipped,
+        "empty_pdf_pages": empty_pages,
+        "data_dir": rel_path(data_dir),
+        "inputs": inputs,
+        "layout": "blocks",
+        "page_images": True,
+    }
+    manifest["snapshot_id"] = _snapshot_id(manifest)
+    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=DB_PATH.parent) as tmp:
+        staged = Path(tmp) / DB_PATH.name
+        payload = json.dumps(manifest, indent=2, ensure_ascii=False) + "\n"
+        _build_database(staged, chunks, vectors, payload)
+        _validate_staged(staged, manifest)
+        with staged.open("rb") as file:
+            os.fsync(file.fileno())
+        if input_fingerprints(data_dir) != inputs:
+            raise RuntimeError("Catalog inputs changed during indexing. Retry the build.")
+        _close_snapshot()
+        if damaged:
+            _preserve_damaged()
+        try:
+            staged.replace(DB_PATH)
+        except OSError:
+            raise RuntimeError("Could not replace the catalog. Close active readers and retry "
+                               "python -m src.rag index with the same --data scope.") from None
+        try:
+            _sync_directory(DB_PATH.parent)
+        except OSError:
+            warnings.warn("Catalog published, but its directory could not be synced.", stacklevel=2)
+        try:
+            mirror = Path(tmp) / MANIFEST_PATH.name
+            mirror.write_text(payload, encoding="utf-8")
+            mirror.replace(MANIFEST_PATH)
+        except OSError:
+            warnings.warn("Catalog published, but the inspection mirror could not be updated.", stacklevel=2)
+    print(f"wrote {manifest['vector_db_path']} chunks={len(chunks)}")
+    return manifest
+
+
+def _build_database(path: Path, chunks: list[Chunk], vectors: list[list[float]], payload: str) -> None:
+    from src.rag.images import index_pages
+
+    with duckdb.connect(str(path)) as con:
+        index_pages(con, ROOT, {chunk.source_path for chunk in chunks if chunk.modality == "pdf"})
+        con.execute("CREATE TABLE catalog_metadata AS SELECT ? AS payload", [payload])
         con.execute(
             f"""
             CREATE TABLE chunks (
@@ -694,36 +1067,9 @@ def index_catalog(rebuild: bool = True, data_dir: Path | None = None) -> dict[st
                 chunk.chunk_text,
                 vector,
             )
-            for chunk, vector in zip(chunks, vectors)
+            for chunk, vector in zip(chunks, vectors, strict=True)
         ]
         con.executemany("INSERT INTO chunks VALUES (?, ?, ?, ?, ?, ?)", rows)
-        probe = con.execute(
-            "SELECT min(array_cosine_similarity(embedding, embedding)) FROM chunks"
-        ).fetchone()
-        if probe is None or float(probe[0]) < 0.99:
-            raise RuntimeError(f"cosine self-similarity failed: {probe}")
-    finally:
-        con.close()
-    counts: dict[str, int] = {}
-    for item in indexed:
-        modality = str(item["modality"])
-        counts[modality] = counts.get(modality, 0) + 1
-    manifest: dict[str, object] = {
-        "model_name": embedding_model(),
-        "embedding_dim": EMBED_DIM,
-        "similarity": "array_cosine_similarity",
-        "vector_db": "duckdb",
-        "vector_db_path": DB_PATH.relative_to(ROOT).as_posix(),
-        "chunk_count": len(chunks),
-        "counts_by_modality": counts,
-        "files_indexed": indexed,
-        "files_skipped": skipped,
-        "empty_pdf_pages": empty_pages,
-        "data_dir": rel_path(data_dir) if data_dir.resolve().is_relative_to(ROOT) else str(data_dir),
-    }
-    MANIFEST_PATH.write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    print(f"wrote {manifest['vector_db_path']} chunks={len(chunks)}")
-    return manifest
 
 
 def content_tokens(question: str) -> list[str]:
@@ -806,7 +1152,7 @@ def semantic_hits(con: duckdb.DuckDBPyConnection, vector: list[float], limit: in
         SELECT chunk_id, source_path, modality, locator, chunk_text,
                array_cosine_similarity(embedding, ?::FLOAT[{EMBED_DIM}]) AS similarity
         FROM chunks
-        ORDER BY similarity DESC
+        ORDER BY similarity DESC, chunk_id
         LIMIT ?
         """,
         [vector, limit],
@@ -835,7 +1181,7 @@ def lexical_hits(
                array_cosine_similarity(embedding, ?::FLOAT[{EMBED_DIM}]) AS similarity
         FROM chunks
         WHERE {where}
-        ORDER BY similarity DESC
+        ORDER BY similarity DESC, chunk_id
         LIMIT ?
         """,
         params,
@@ -853,48 +1199,122 @@ def name_phrases(question: str) -> list[str]:
     return found[:2]
 
 
-def _contains_all(hit: Hit, needles: list[str]) -> bool:
-    lowered = hit.chunk_text.lower()
-    return all(needle.lower() in lowered for needle in needles)
+def _bm25_hits(con: duckdb.DuckDBPyConnection, question: str,
+               vector: list[float], depth: int) -> list[Hit]:
+    current = _pinned.get()
+    snapshot = current.snapshot if current else _snapshot
+    assert snapshot is not None
+    if snapshot.lexicon is None:
+        texts = con.execute("SELECT chunk_id, chunk_text FROM chunks").fetchall()
+        snapshot.lexicon = BM25.build(texts)
+    ids = snapshot.lexicon.search(question, depth)
+    rows = con.execute(
+        f"""SELECT chunk_id, source_path, modality, locator, chunk_text,
+                   array_cosine_similarity(embedding, ?::FLOAT[{EMBED_DIM}])
+            FROM chunks WHERE chunk_id IN (SELECT unnest(?))""",
+        [vector, ids],
+    ).fetchall()
+    matches = {hit.chunk_id: hit for hit in hits_from_rows(rows)}
+    return [matches[key] for key in ids]
+
+
+_RATIO = re.compile(r"\b(?:fraction|ratio|proportion|porcentaje|proporción)\b", re.I)
+_WEAK_NOTICE = "Low confidence · weak retrieval match."
+_ATTRIBUTE_NOTICE = "Missing attribute evidence · check the passages."
+_OPERAND_NOTICE = "Incomplete numerical evidence · check the required operands."
+
+
+def _same_unit_operands(hits: list[Hit]) -> bool:
+    from src.rag.draft import _quantities
+
+    units: dict[str, set[str]] = {}
+    for hit in hits:
+        body = hit.chunk_text.partition("\n")[2] if hit.chunk_text.startswith("[") else hit.chunk_text
+        for number, unit in _quantities(body):
+            if unit:
+                units.setdefault(unit, set()).add(number)
+    return any(len(values) >= 2 for values in units.values())
+
+
+def warning_reason(question: str, ranked: list[Hit]) -> str:
+    """Separate a weak page match from a gap in the requested evidence."""
+    if not ranked:
+        return ""
+    required, _ = query_needles(question)
+    if required and any(all(key in hit.chunk_text for key in required) for hit in ranked):
+        return ""
+    tokens = terms(question)
+    words = {word for word in tokens if len(word) >= 4 and word not in _STOP}
+    top = ranked[:3]
+    bodies = [set(terms(hit.chunk_text.partition("\n")[2] if hit.chunk_text.startswith("[")
+                        else hit.chunk_text)) for hit in top]
+    coverage = max(len(words & body) for body in bodies) / max(1, len(words))
+    cosine = max(hit.similarity for hit in top)
+    if 0.8 * cosine + 0.2 * coverage < 0.55:
+        return _WEAK_NOTICE
+
+    if _RATIO.search(question):
+        return ""
+
+    # A separated top match with substantial term coverage can use paraphrases.
+    other = [hit.similarity for hit in top[1:] if page_key(hit) != page_key(top[0])]
+    if other and top[0].similarity >= 0.8 and top[0].similarity - max(other) >= 0.025 and coverage >= 0.3:
+        return ""
+    if tokens and tokens[0] in {"what", "which"} and "and" not in tokens and question.count("?") <= 1:
+        acronyms = {w.lower() for w in re.findall(r"\b[A-Z]{2,3}\b", question)}
+        keys = [w for w in tokens if (w in words or w in acronyms)
+                and w not in {"could", "would", "should", "does", "will"}]
+        present = set.union(*bodies)
+        if keys and keys[0] in present:
+            keys = keys[1:]
+        if keys and keys[0] not in present:
+            return _ATTRIBUTE_NOTICE
+    return ""
+
+
+def decide(question: str, ranked: list[Hit]) -> Decision:
+    """Only an empty search abstains."""
+    if not ranked:
+        return Decision.ABSTAIN
+    return Decision.LOW if warning_reason(question, ranked) else Decision.ANSWER
+
+
+def lookup(question: str, k: int) -> tuple[list[Hit], Decision]:
+    """Apply the terminal policy after ranking, even for a one-hit display."""
+    ranked = retrieve(question, k=max(k, 3))
+    return ranked[:k], decide(question, ranked)
 
 
 def retrieve(question: str, k: int = 8) -> list[Hit]:
-    if not DB_PATH.exists() or not MANIFEST_PATH.exists():
+    """Return the raw ranking. The caller decides whether to answer."""
+    if not DB_PATH.exists():
         raise FileNotFoundError("No index yet. Run: python -m src.rag index")
-    require_current_index(json.loads(MANIFEST_PATH.read_text(encoding="utf-8")))
     k = max(1, k)
-    vector = cached_query_vector(question)
-    required, wants_email = query_needles(question)
-    phrases = [] if required else name_phrases(question)
-    con = connect(read_only=True)
-    try:
-        # ponytail: lexical pass is contains() over the chunk table, not FTS.
-        # Upgrade path: a DuckDB FTS index if exact-id questions get slow.
-        semantic = semantic_hits(con, vector, max(k, 24))
-        lexical = lexical_hits(con, vector, required, wants_email, 12)
-        phrase_hits = (
-            lexical_hits(con, vector, [phrases[0]], False, 8) if phrases else []
-        )
-    finally:
-        con.close()
-    merged: dict[str, Hit] = {}
-    for hit in semantic + lexical + phrase_hits:
-        current = merged.get(hit.chunk_id)
-        if current is None or hit.similarity > current.similarity:
-            merged[hit.chunk_id] = hit
-    ranked = sorted(merged.values(), key=lambda hit: hit.similarity, reverse=True)
-    pinned: list[Hit] = []
-    if required:
-        pinned.extend(hit for hit in ranked if _contains_all(hit, required))
-    elif wants_email:
-        pinned.extend(hit for hit in ranked if "@" in hit.chunk_text)
-        pinned = pinned[:6]
+    depth = max(k, 40)
+    with catalog_read() as reading:
+        con = reading.open()
+        if reading.manifest is None:
+            reading.manifest = read_manifest(con)
+            reading.identity = require_current_index(reading.manifest)
+        vector = cached_query_vector(question, identity=reading.identity)
+        dense = semantic_hits(con, vector, depth)
+        lexical = _bm25_hits(con, question, vector, depth)
+        # Retain exact identifiers, paths and addresses even when punctuation
+        # separates their terms in the lexical index.
+        required, wants_email = query_needles(question)
+        exact = lexical_hits(con, vector, required, wants_email, k)
+        ordered = {hit.chunk_id: hit for hit in exact}
+        ordered.update((hit.chunk_id, hit) for hit in lexical)
+    candidates = fuse(dense, list(ordered.values()), max(k, 3))
+    # Break close rank ties with complete names, preserving the rest of the order.
+    phrases = [phrase.casefold() for phrase in name_phrases(question)]
     if phrases:
-        pinned.extend(hit for hit in ranked if phrases[0] in hit.chunk_text)
-    chosen: dict[str, Hit] = {}
-    for hit in pinned + ranked[:k]:
-        chosen.setdefault(hit.chunk_id, hit)
-    return sorted(chosen.values(), key=lambda hit: hit.similarity, reverse=True)
+        def matched(hit: Hit) -> int:
+            body = " ".join(hit.chunk_text.casefold().split())
+            return sum(phrase in body for phrase in phrases)
+
+        candidates[:3] = sorted(candidates[:3], key=matched, reverse=True)
+    return candidates[:k]
 
 
 def supporting_hits(question: str, hits: list[Hit]) -> list[Hit]:
@@ -1013,9 +1433,40 @@ def format_answer(question: str, hits: list[Hit], grounded: list[Hit]) -> str:
     return "\n".join(lines)
 
 
+def _operand_excerpt(anchor: Hit, candidate: Hit) -> Hit | None:
+    from src.rag.draft import _quantities
+
+    def body(hit):
+        return hit.chunk_text.partition("\n")[2] if hit.chunk_text.startswith("[") else hit.chunk_text
+
+    known = set(_quantities(body(anchor)))
+    units = {unit for _, unit in known if unit}
+    for sentence in re.split(r"(?<=[.!?])\s+", " ".join(body(candidate).split())):
+        if any(unit in units and (number, unit) not in known for number, unit in _quantities(sentence)):
+            return replace(candidate, chunk_text=sentence)
+    return None
+
+
 def answer_question(question: str, k: int = 8) -> Answer:
-    hits = retrieve(question, k=k)
-    grounded = supporting_hits(question, hits)
-    text = format_answer(question, hits, grounded)
+    from src.rag.session import split_query
+
+    search = split_query(question).search_text
+    with catalog_read() as catalog:
+        ranked = retrieve(search, k=max(k, 3))
+        decision = decide(search, ranked)
+        hits = ranked[:k]
+        grounded = supporting_hits(search, hits)
+        notice = warning_reason(search, ranked) if decision == Decision.LOW else ""
+        if _RATIO.search(search) and grounded and not _same_unit_operands(grounded):
+            notice = "\n".join(filter(None, (notice, _OPERAND_NOTICE)))
+        if _OPERAND_NOTICE in notice and catalog.db is not None:
+            anchor = grounded[0]
+            peers = [hit for hit in file_chunks(anchor.source_path)
+                     if hit.chunk_id != anchor.chunk_id and page_key(hit) == page_key(anchor)]
+            supporting = next((excerpt for peer in peers if (excerpt := _operand_excerpt(anchor, peer))), None)
+            if supporting:
+                grounded = [anchor, supporting]
+                notice = notice.replace(_OPERAND_NOTICE, "").rstrip()
+    text = format_answer(search, hits, grounded)
     language = "es" if is_spanish(question) else "en"
-    return Answer(text=text, hits=hits, sufficient=bool(grounded), language=language)
+    return Answer(text, hits, bool(grounded), language, decision, notice, grounded)

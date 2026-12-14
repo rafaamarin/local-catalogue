@@ -1,16 +1,23 @@
-"""CLI: python -m src.rag index|ask|draft|chat|check|investigate|read"""
+"""CLI: python -m src.rag index|ask|draft|chat|eval|check|investigate|read"""
 
 from __future__ import annotations
 
 import argparse
 import os
 import re
-from dataclasses import dataclass, field
+from dataclasses import replace
+from collections.abc import Sequence
+from typing import TYPE_CHECKING
 from pathlib import Path
 
 import httpx
 
-from src.rag.draft import Earlier, fit_turns, thread_text
+from src.rag.draft import Completion, Earlier, Reply, SourceRef, thread_text
+from src.rag.options import Options, add_options, options
+from src.rag.session import Request, Session, active_chat, maintain, source_hint, split_query, subject_for
+
+if TYPE_CHECKING:
+    from src.rag.images import PageImage
 
 _COMPLETION_URL = "http://127.0.0.1:8080/v1/chat/completions"
 _CHAT_SUFFIX = "/chat/completions"
@@ -22,7 +29,6 @@ _SERVE_REFUSAL = (
     "This command does not start a server. "
     "Set RAG_LLM_URL to the server that is already running."
 )
-_TAG_RE = re.compile(r"\[(\d+)\]")
 
 
 def completion_url() -> str:
@@ -36,7 +42,7 @@ def completion_model() -> str:
     return _loaded_model_id()
 
 
-def _loaded_model_id() -> str:
+def _models() -> object:
     chat = completion_url()
     if not chat.endswith(_CHAT_SUFFIX):
         raise RuntimeError(_MODEL_REQUIRED)
@@ -44,9 +50,16 @@ def _loaded_model_id() -> str:
     try:
         response = httpx.get(url, timeout=5)
         response.raise_for_status()
-        body = response.json()
-    except Exception as exc:
-        raise RuntimeError(_MODEL_REQUIRED) from exc
+        return response.json()
+    except (httpx.HTTPError, ValueError) as exc:
+        raise RuntimeError("Writer unreachable at RAG_LLM_URL. Check the configured server.") from exc
+
+
+def _loaded_model_id() -> str:
+    try:
+        body = _models()
+    except RuntimeError as exc:
+        raise RuntimeError(f"{exc} {_MODEL_REQUIRED}") from None
     chosen = _listed_model_id(body)
     if chosen is None:
         data = body.get("data") if isinstance(body, dict) else None
@@ -86,28 +99,30 @@ def _listed_model_id(body: object) -> str | None:
     return None
 
 
-@dataclass
-class Recall:
-    turns: list[Earlier] = field(default_factory=list)
-
-
-def completion_payload(system: str, user: str) -> dict:
+def completion_payload(system: str, user: str, limits: Options = Options(),
+                       images: Sequence[PageImage] = ()) -> dict:
+    if len(system.encode()) + len(user.encode()) > limits.input_bytes:
+        raise ValueError("Prompt exceeds the input budget. Increase --context-tokens.")
+    content: str | list[dict] = user
+    if images:
+        content = [{"type": "text", "text": user}]
+        for image in images:
+            content.extend(image.parts())
     return {
         "model": completion_model(),
         "messages": [
             {"role": "system", "content": system},
-            {"role": "user", "content": user},
+            {"role": "user", "content": content},
         ],
-        "max_tokens": 512,
-        # MedGemma 2 via mlx-lm otherwise spends the 512-token budget on
-        # reasoning and returns content=null (finish_reason=length).
+        "max_tokens": limits.max_tokens,
         "chat_template_kwargs": {"enable_thinking": False},
     }
 
 
-def complete_chat(system: str, user: str) -> str:
+def complete_chat(system: str, user: str, limits: Options = Options(),
+                  images: Sequence[PageImage] = ()) -> Completion:
     """POST one chat completion to the OpenAI-compatible server already running."""
-    payload = completion_payload(system, user)
+    payload = completion_payload(system, user, limits, images)
     response = httpx.post(
         completion_url(),
         json=payload,
@@ -115,45 +130,28 @@ def complete_chat(system: str, user: str) -> str:
     )
     response.raise_for_status()
     try:
-        content = response.json()["choices"][0]["message"]["content"]
+        choice = response.json()["choices"][0]
+        content = choice["message"]["content"]
     except (KeyError, IndexError, TypeError):
         raise RuntimeError("The model returned an empty completion.") from None
-    if not isinstance(content, str) or content == "":
+    finish = choice.get("finish_reason")
+    if not isinstance(content, str) or not content.strip():
+        if finish == "length":
+            raise RuntimeError("Writer stopped at its length limit without returning text.")
         raise RuntimeError("The model returned an empty completion.")
-    return content
+    return Completion(content, finish)
 
 
-def _remember(recall, question: str, answer: str, cited: tuple[str, ...]) -> None:
+def _remember(recall, question: str, answer: str, cited: tuple[str, ...], hint: str = "",
+              *, request: Request | None = None, kind: str = "",
+              refs: tuple[SourceRef, ...] = (), snapshot_id: str | None = None, search_text: str = "") -> None:
     if recall is None:
         return
-    recall.turns.append(Earlier(question, answer, cited))
-    recall.turns = fit_turns(recall.turns)
-
-
-def _search_query(question: str, recall) -> str:
-    """A short catalog line keeps the previous question in the search text."""
-    from src.rag.engine import content_tokens
-
-    if recall is None or not recall.turns:
-        return question
-    if len(content_tokens(question)) >= 4:
-        return question
-    return f"{recall.turns[-1].question} {question}"
-
-
-def _cited_ids(paragraph: str, packed) -> tuple[str, ...]:
-    found: list[str] = []
-    seen: set[str] = set()
-    for match in _TAG_RE.finditer(paragraph):
-        index = int(match.group(1))
-        if index < 1 or index > len(packed):
-            continue
-        chunk_id = packed[index - 1].chunk_id
-        if chunk_id in seen:
-            continue
-        seen.add(chunk_id)
-        found.append(chunk_id)
-    return tuple(found)
+    turn = Earlier(question, answer, cited, hint, kind, refs, snapshot_id, search_text)
+    if request is None:
+        recall.remember(turn)
+    else:
+        recall.remember(turn, request)
 
 
 def _mentioned_records(answer: str, rows: list) -> tuple[str, ...]:
@@ -170,33 +168,91 @@ def _mentioned_records(answer: str, rows: list) -> tuple[str, ...]:
 
 def _open_target(target: str) -> None:
     import subprocess
-    from urllib.parse import unquote, urlparse
+    import sys
+    from urllib.parse import urlparse
+    from urllib.request import url2pathname
 
     parsed = urlparse(target)
-    if parsed.scheme != "file":
-        raise OSError(f"not a file URI: {target}")
-    subprocess.run(["open", unquote(parsed.path)], check=True)
+    if parsed.scheme != "file" or parsed.netloc not in ("", "localhost"):
+        raise OSError("Expected a local file URI.")
+    path = url2pathname(parsed.path)
+    if sys.platform == "win32":
+        os.startfile(path)
+    else:
+        subprocess.run(["open" if sys.platform == "darwin" else "xdg-open", path], check=True)
 
 
-def _chat() -> int:
+def _writer_failure(exc: Exception) -> str:
+    # HTTP exceptions can include the complete configured URL.
+    if isinstance(exc, httpx.HTTPStatusError):
+        reason = f"HTTP {exc.response.status_code}"
+    elif isinstance(exc, (httpx.HTTPError, httpx.InvalidURL)):
+        reason = "writer unreachable"
+    else:
+        reason = str(exc)
+    return f"The model did not answer ({type(exc).__name__}: {reason})."
+
+
+def _start(data: Path | None, name: str | None, limits: Options) -> int:
+    import shlex
+
+    from src.rag import engine
+
+    if engine.DB_PATH.exists():
+        manifest = engine.read_manifest()
+        scope = engine.ROOT / manifest["data_dir"]
+        if data is not None and data.resolve() != scope.resolve():
+            raise ValueError(f"Existing catalog uses {manifest['data_dir']}. "
+                             "Use index --data explicitly to change scope.")
+        os.environ.setdefault("RAG_EMBED_MODEL", manifest["model_name"])
+        engine.require_current_index(manifest)
+        if engine.input_fingerprints(scope) != manifest["inputs"]:
+            command = shlex.quote(manifest["data_dir"])
+            print(f"Catalog inputs changed. Rebuild with /index or python -m src.rag index --data {command}.")
+    else:
+        scope = data if data is not None else engine.ROOT / "data-example"
+        os.environ.setdefault("RAG_EMBED_MODEL", "google/embeddinggemma-2")
+        print(f"Indexing {engine.rel_path(scope)} with {engine.embedding_model()}.", flush=True)
+        engine.index_catalog(data_dir=scope)
+    try:
+        body = _models()
+        if not os.getenv("RAG_LLM_MODEL", "").strip() and _listed_model_id(body) is None:
+            raise RuntimeError("Writer model is unresolved. Set RAG_LLM_MODEL to the loaded id.")
+    except RuntimeError as exc:
+        print(f"{exc} Search is available now.")
+        return _chat(name, limits, search_only=True)
+    return _chat(name, limits)
+
+
+def _chat(name: str | None, limits: Options, *, search_only: bool = False, progress: bool = False) -> int:
+    path = Path(__file__).resolve().parents[2] / "rag_index/sessions.sqlite3"
+    try:
+        if search_only:
+            return _interactive_chat(name, limits, search_only=True, progress=progress)
+        with active_chat(path):
+            return _interactive_chat(name, limits, progress=progress)
+    except (RuntimeError, ValueError, OSError) as exc:
+        raise SystemExit(str(exc)) from None
+
+
+def _interactive_chat(name: str | None, limits: Options, *, search_only: bool = False,
+                      progress: bool = False) -> int:
     import importlib.util
-    import json
     import sys
 
-    from src.rag.chat import format_sources, run_chat
+    from src.rag.chat import Turn, format_sources, run_chat, trace_lines
     from src.rag.theme import set_enabled, terminal_color
 
     if importlib.util.find_spec("transformers") is None:
         raise SystemExit("Use the project environment:\n.venv/bin/python -m src.rag chat")
     root = Path(__file__).resolve().parents[2]
-    manifest_path = root / "rag_index" / "manifest.json"
     db_path = root / "rag_index" / "catalog.duckdb"
-    if not manifest_path.exists() or not db_path.exists():
+    if not db_path.exists():
         raise SystemExit("No index yet. Run: .venv/bin/python -m src.rag index")
-    from src.rag.engine import require_current_index
+    from src.rag.engine import read_manifest, require_current_index
 
     try:
-        require_current_index(json.loads(manifest_path.read_text(encoding="utf-8")))
+        require_current_index(read_manifest())
     except RuntimeError as exc:
         raise SystemExit(str(exc)) from None
 
@@ -218,51 +274,112 @@ def _chat() -> int:
                 return
 
     def sources() -> str:
-        return format_sources(json.loads(manifest_path.read_text(encoding="utf-8")))
+        return format_sources(read_manifest())
 
     def reindex() -> str:
         from src.rag.engine import index_catalog
 
-        manifest = index_catalog(rebuild=True)
+        manifest = index_catalog(rebuild=True, data_dir=root / read_manifest()["data_dir"])
         return f"chunk_count={manifest['chunk_count']}"
 
-    color = terminal_color()
+    interactive = sys.stdin.isatty() and sys.stdout.isatty()
+    color = interactive and terminal_color()
+
+    def diagnostic(text: str) -> None:
+        print(text, end="", file=sys.stderr, flush=True)
+
+    def emit(step) -> None:
+        if interactive or progress:
+            diagnostic(f"  {step.stage} · {step.detail}\n")
+
     set_enabled(color)
-    recall = Recall()
     try:
+        def search(line: str):
+            return Turn(_ask_text(line, limits.k, root, color), [])
+
+        if search_only:
+            return run_chat(lines(), write, ask=search, search=search, sources=sources, reindex=reindex,
+                            interactive=interactive, diagnostic=diagnostic)
+        recall = Session(root / "rag_index/sessions.sqlite3", name, limits.history_chars)
+        if interactive:
+            write(recall.banner() + "\n")
+
+        def resume(name: str):
+            banner = recall.resume(name)
+            return Turn(banner, _saved_traces(recall.latest(), root))
+
+        def last():
+            turn = recall.latest()
+            if turn is None:
+                return Turn("No committed turns.", [])
+            traces = _saved_traces(turn, root)
+            return Turn("\n".join(filter(None, (f"Question: {turn.question}", turn.answer,
+                                                 trace_lines(traces)))), traces)
+
+        def history(before: int | None):
+            rows = recall.history(before=before)
+            if not rows:
+                return "No committed turns on this page."
+            bodies = [f"Turn {turn_id} · {turn.kind}\nQuestion: {turn.question}\n{turn.answer}"
+                      for turn_id, turn in rows]
+            if len(rows) == 10:
+                bodies.append(f"Older turns: /history {rows[-1][0]}")
+            return "\n\n".join(bodies)
+
+        def thread():
+            recall.refresh()
+            return thread_text(_verified_prior(recall.turns, root))
+
         return run_chat(
             lines(),
             write,
-            ask=lambda line: _chat_turn(line, color=color, root=root, recall=recall),
+            ask=lambda line: _chat_turn(line, color=color, root=root, recall=recall, limits=limits,
+                                        emit=emit),
+            search=search,
             sources=sources,
             reindex=reindex,
             opener=_open_target,
-            thread=lambda: thread_text(recall.turns),
+            thread=thread,
+            sessions=recall.listing,
+            new=recall.new,
+            initial_traces=_saved_traces(recall.latest(), root),
+            resume=resume, last=last, history=history,
+            revalidate=lambda trace: _revalidate_trace(trace, root),
+            interactive=interactive, diagnostic=diagnostic,
         )
     finally:
         set_enabled(False)
 
 
-def _chat_turn(line: str, *, color: bool = False, root: Path | None = None, recall=None):
+def _ask_text(question: str, k: int, root: Path, color: bool) -> str:
+    from src.rag.engine import answer_question
+    from src.rag.view import render_ask
+
+    return render_ask(question, answer_question(question, k=k), color=color, root=root)
+
+
+def _chat_turn(line: str, *, color: bool = False, root: Path | None = None, recall=None,
+               limits: Options = Options(), emit=None):
     from src.rag.chat import Trace, Turn, explanation_text, finding_cards, is_findings_line, plain_prose
     from src.rag.steer import ADVICE_REPLY, advice_request
 
+    request = recall.begin() if isinstance(recall, Session) else None
     if advice_request(line):
-        _remember(recall, line, ADVICE_REPLY, ())
+        _remember(recall, line, ADVICE_REPLY, (), request=request, kind="insufficient")
         return Turn(explanation_text(ADVICE_REPLY), [])
     if is_findings_line(line):
-        return _findings_turn(line, Trace, Turn, finding_cards, plain_prose, color, root, recall)
-    return _catalog_turn(line, Trace, Turn, plain_prose, color, root, recall)
+        return _findings_turn(line, Trace, Turn, finding_cards, plain_prose, color, root, recall, limits, request)
+    return _catalog_turn(line, Trace, Turn, plain_prose, color, root, recall, limits, emit, request)
 
 
 def _cited_traces(trace_type, hits, root: Path | None):
-    from src.rag.cite import catalog_target
+    from src.rag.cite import exact_catalog_target
 
     traces = []
     for hit in hits:
         source, target = hit.source_path, ""
         if root is not None:
-            relative, uri = catalog_target(hit.source_path, root)
+            relative, uri = exact_catalog_target(hit.source_path, root)
             if relative:
                 source, target = relative, uri
         traces.append(
@@ -274,6 +391,49 @@ def _cited_traces(trace_type, hits, root: Path | None):
             )
         )
     return traces
+
+
+def _revalidate_trace(trace, root: Path):
+    from src.rag.cite import live_reference
+
+    if trace.ref is None:
+        return trace
+    live = live_reference(trace.ref, trace.snapshot_id, root)
+    return replace(trace, target=live[0] if live else "", historical=live is None)
+
+
+def _saved_traces(turn: Earlier | None, root: Path):
+    from src.rag.chat import Trace
+
+    if turn is None:
+        return []
+    return [_revalidate_trace(Trace(ref.passage, ref.path, ref.span,
+                                    ref=ref, snapshot_id=turn.snapshot_id), root)
+            for ref in turn.refs]
+
+
+def _verified_prior(turns, root: Path | None):
+    from src.rag.cite import live_reference
+
+    prior = []
+    for turn in turns:
+        if turn.kind == "":
+            prior.append(turn)
+            continue
+        hint = ""
+        verified = {}
+        if turn.kind == "cited" and root:
+            for ref in turn.refs:
+                if ref.chunk_id in turn.cited and (live := live_reference(ref, turn.snapshot_id, root)):
+                    verified[ref.chunk_id] = live[1]
+        kind = turn.kind
+        if kind == "cited":
+            if turn.cited and verified.keys() == set(turn.cited):
+                hint = source_hint(verified[turn.cited[0]])
+            else:
+                kind = "legacy"
+        prior.append(replace(turn, hint=hint, kind=kind))
+    return prior
 
 
 def _explained(paragraph: str, passage: str, explanation_text) -> str:
@@ -289,66 +449,139 @@ def _catalog_turn(
     color: bool = False,
     root: Path | None = None,
     recall=None,
+    limits: Options = Options(),
+    emit=None,
+    request: Request | None = None,
 ):
-    from src.rag.chat import explanation_text
+    from src.rag.agent import Step, gather, missing_sides
+    from src.rag.ranking import LOW_CONFIDENCE
+    from src.rag.chat import explanation_text, trace_lines
     from src.rag.draft import (
         READING,
-        catalog_readings,
-        guard_text,
-        pack_hits,
+        guard_cited,
+        fit_prompt,
         panel_and_support,
-        read_lines,
-        reading_message,
     )
-    from src.rag.engine import INSUFFICIENT, file_chunks, retrieve
-    from src.rag.steer import HYPOTHESIS_LABEL, hypothesis_request, steer_reply
+    from src.rag.engine import INSUFFICIENT, catalog_read, is_spanish, short_quote, warning_reason
+    from src.rag.steer import HYPOTHESIS_LABEL, hypothesis_request
     from src.rag.theme import color_scope, paint
 
     with color_scope(color):
-        hits = retrieve(_search_query(question, recall), k=8)
-        panel, grounded, language = panel_and_support(question, hits, color=color, root=root)
-        if not grounded:
-            _remember(recall, question, INSUFFICIENT[language], ())
-            traces = _cited_traces(trace_type, hits, root)
-            body = panel
-            if hypothesis_request(question):
-                body = f"{explanation_text(HYPOTHESIS_LABEL)}\n\n{panel}"
-            return turn_type(body, traces)
+        from src.rag.cite import anchor_digest
 
-        # Prompt [n], the trace cards, and /open N are this packed list:
-        # grounded only, at most four, weakest first. Nothing else is openable.
-        packed = pack_hits(grounded)
-        readings = catalog_readings(packed, file_chunks)
-        panel, _, language = panel_and_support(question, packed, color=color, root=root)
+        with catalog_read() as catalog:
+            prior = _verified_prior(recall.turns if recall else [], root)
+            search = split_query(question).search_text
+            subject = subject_for(search, prior)
+            query = f"{search} {subject}" if subject else search
+            emit = emit or (lambda step: None)
+            evidence = gather(search, limits, emit, query)
+            if not evidence.anchors:
+                panel, _, language = panel_and_support(search, evidence.hits, color=color, root=root)
+                _remember(recall, question, INSUFFICIENT[language], (), request=request, kind="insufficient",
+                          search_text=query)
+                traces = _cited_traces(trace_type, evidence.hits, root)
+                body = f"{LOW_CONFIDENCE}\n{panel}" if evidence.hits else panel
+                if hypothesis_request(question):
+                    body = f"{explanation_text(HYPOTHESIS_LABEL)}\n\n{body}"
+                return turn_type(body, traces)
+
+            def pack(budget):
+                return fit_prompt(question, evidence.readings, root, prior, budget, subject=subject,
+                                  reserve_anchors=bool(evidence.clauses))
+
+            images = []
+            budget = limits
+            prompt = pack(budget)
+            if limits.images:
+                from src.rag.images import IMAGE_ALLOWANCE, page_images
+
+                images = page_images([r.anchor for r in prompt.readings], limits.images)
+                while images:
+                    try:
+                        budget = replace(limits, context_tokens=limits.context_tokens - len(images) * IMAGE_ALLOWANCE)
+                        prompt = pack(budget)
+                        break
+                    except ValueError:
+                        images.pop()
+                if not images:
+                    budget = limits
+            images = [image for image in images if image.citation <= len(prompt.readings)]
+            readings = prompt.readings
+            packed = [reading.anchor for reading in readings]
+            manifest = catalog.manifest or {}
+            snapshot_id = manifest.get("snapshot_id")
+            hashes = manifest.get("inputs", {})
+            refs = tuple(SourceRef(slot, hit.source_path, hit.locator, hit.chunk_id,
+                                   hashes.get(hit.source_path, ""), anchor_digest(hit.chunk_text),
+                                   reading.span, reading.text)
+                         for slot, (hit, reading) in enumerate(zip(packed, readings), 1)) if snapshot_id else ()
+
+        language = "es" if is_spanish(question) else "en"
         traces = _cited_traces(trace_type, packed, root)
-        corpus = "\n".join(reading.text for reading in readings)
-        lines = read_lines(readings, root)
-        prior = None if recall is None else recall.turns
+        for trace, reading in zip(traces, readings):
+            trace.text, trace.locator = reading.text, reading.span
+        for trace, ref in zip(traces, refs):
+            trace.ref, trace.snapshot_id = ref, snapshot_id
+        lines = trace_lines(traces)
+        for missing in missing_sides(evidence.clauses, readings):
+            lines += f"\nMissing evidence for: {missing}"
+        if evidence.low_confidence:
+            lines += "\n" + (warning_reason(query, evidence.hits) or LOW_CONFIDENCE)
+        for image in images:
+            lines += f"\n  [{image.citation}] Image · p. {image.page}"
+        for notice in prompt.notices:
+            lines += "\n" + notice
 
-        def complete() -> str:
-            raw = complete_chat(READING, reading_message(question, readings, root, prior))
-            return guard_text(plain(raw), corpus, language)
+        def complete() -> Reply:
+            emit(Step("answer", "local writer"))
+            notices = ()
+            if limits.images and not images:
+                notices = ("No page image available within budget. Used text only.",)
+            try:
+                raw = complete_chat(READING, prompt.user, limits=budget, images=images)
+            except httpx.HTTPStatusError as exc:
+                if not images or exc.response.status_code not in (400, 415, 422):
+                    raise
+                notices = ("Writer rejected image input. Retried with text only.",)
+                raw = complete_chat(READING, prompt.user, limits=limits)
+            reply = guard_cited(plain(raw.text), readings, language)
+            if subject and prior and reply.kind in ("cited", "uncited", "mixed"):
+                def normalize(text):
+                    return " ".join(re.sub(r"\[\d+\]", "", text).strip(" .").casefold().split())
+                last = next((turn for turn in reversed(prior)
+                             if turn.kind not in ("error", "insufficient", "finding")), None)
+                if last and normalize(raw.text) == normalize(last.answer):
+                    reply = Reply("excerpt", INSUFFICIENT[language])
+            if reply.kind == "excerpt":
+                quote = short_quote(readings[0].text, search)
+                label = "Pasaje más cercano" if language == "es" else "Closest excerpt"
+                reply = replace(reply, text=f"{label}\n{quote}")
+            if hypothesis_request(question) and not reply.text.startswith(HYPOTHESIS_LABEL):
+                reply = replace(reply, text=f"{HYPOTHESIS_LABEL}\n{reply.text}")
+            return replace(reply, notices=notices + raw.notices)
 
         def shown(paragraph: str, *, failed: bool = False) -> str:
-            body = _explained(
-                paragraph,
-                panel,
-                lambda text: explanation_text(text, failed=failed),
-            )
-            if not lines:
-                return body
+            body = explanation_text(paragraph, failed=failed)
+            if failed:
+                body += "\n\n" + short_quote(readings[0].text, search)
             return paint("dim", lines) + "\n\n" + body
 
         try:
-            paragraph = steer_reply(question, complete)
+            reply = complete()
         except SystemExit:
-            return turn_type(panel, traces)
+            return turn_type(lines, traces)
         except Exception as exc:
-            note = f"The model did not answer ({exc.__class__.__name__}: {exc})."
-            _remember(recall, question, note, ())
+            note = _writer_failure(exc)
+            _remember(recall, question, note, (), request=request, kind="error",
+                      refs=refs, snapshot_id=snapshot_id, search_text=query)
             return turn_type(shown(note, failed=True), traces)
-        _remember(recall, question, paragraph, _cited_ids(paragraph, packed))
-        return turn_type(shown(paragraph), traces)
+        cited = tuple(dict.fromkeys(packed[slot-1].chunk_id for slot in reply.cited_slots))
+        hint = source_hint(packed[reply.cited_slots[0]-1]) if reply.kind == "cited" else ""
+        answer = "\n".join((reply.text, *reply.notices))
+        _remember(recall, question, answer, cited, hint, request=request, kind=reply.kind,
+                  refs=refs, snapshot_id=snapshot_id, search_text=query)
+        return turn_type(shown(answer), traces)
 
 
 def _findings_turn(
@@ -360,6 +593,8 @@ def _findings_turn(
     color: bool = False,
     root: Path | None = None,
     recall=None,
+    limits: Options = Options(),
+    request: Request | None = None,
 ):
     from src.rag.chat import explanation_text
     from src.rag.draft import SYSTEM, earlier_block, guard_text, user_message_from_note
@@ -371,7 +606,7 @@ def _findings_turn(
     with color_scope(color):
         parsed = _parse_fields(line)
         if isinstance(parsed, str):
-            _remember(recall, line, f"Unknown field: {parsed}", ())
+            _remember(recall, line, f"Unknown field: {parsed}", (), request=request, kind="finding")
             return turn_type(f"Unknown field: {parsed}", [])
         flags = {name: parsed.get(name) for name in ("outcome", "group", "statistic", "timepoint")}
         accepted, rejected = query_findings(load_findings(DEFAULT_FINDINGS), **flags)
@@ -380,7 +615,7 @@ def _findings_turn(
             names = ", ".join(str(row.get("record_id") or "") for row in rejected)
             shown = f"{shown}\n\nLeft out, value not in the quote: {names}"
         if not accepted:
-            _remember(recall, line, shown, ())
+            _remember(recall, line, shown, (), request=request, kind="finding")
             return turn_type(shown, traces)
         note = render_note(accepted, rejected, **flags)
 
@@ -389,21 +624,21 @@ def _findings_turn(
             block = "" if recall is None else earlier_block(recall.turns)
             if block:
                 message = f"{block}\n\n{message}"
-            raw = complete_chat(SYSTEM, message)
-            return guard_text(plain(raw), note, "en")
+            raw = complete_chat(SYSTEM, message, limits=limits)
+            return "\n".join((guard_text(plain(raw.text), note, "en"), *raw.notices))
 
         try:
             paragraph = steer_reply(line, complete)
         except SystemExit:
             return turn_type(shown, traces)
         except Exception as exc:
-            failure = f"The model did not answer ({exc.__class__.__name__}: {exc})."
-            _remember(recall, line, failure, _mentioned_records(failure, accepted))
+            failure = _writer_failure(exc)
+            _remember(recall, line, failure, _mentioned_records(failure, accepted), request=request, kind="finding")
             return turn_type(
                 _explained(failure, shown, lambda text: explanation_text(text, failed=True)),
                 traces,
             )
-        _remember(recall, line, paragraph, _mentioned_records(paragraph, accepted))
+        _remember(recall, line, paragraph, _mentioned_records(paragraph, accepted), request=request, kind="finding")
         return turn_type(_explained(paragraph, shown, explanation_text), traces)
 
 
@@ -416,19 +651,40 @@ def main() -> None:
 
     ask_parser = sub.add_parser("ask", help="ask one question against the index")
     ask_parser.add_argument("question")
-    ask_parser.add_argument("-k", type=int, default=8)
+    add_options(ask_parser, search_only=True)
 
-    draft_parser = sub.add_parser("draft", help="ask, then one paragraph from the local model")
+    draft_parser = sub.add_parser("draft", help="retrieve evidence and write a cited answer")
     draft_parser.add_argument("question", nargs="?")
-    draft_parser.add_argument("-k", type=int, default=8)
+    add_options(draft_parser)
+    draft_parser.add_argument("--progress", action="store_true", help="emit stage events to stderr")
     draft_parser.add_argument("--outcome", default=None, help="exact outcome match on a findings table")
     draft_parser.add_argument("--group", default=None, help="group substring; spaces ignored")
     draft_parser.add_argument("--statistic", default=None, help="exact statistic match")
     draft_parser.add_argument("--timepoint", default=None, help="exact timepoint match")
     draft_parser.add_argument("--findings", type=Path, default=None, help="findings CSV")
 
+    start_parser = sub.add_parser("start", help="open an existing catalog or index the starter files")
+    start_parser.add_argument("--data", type=Path)
+    start_parser.add_argument("--session")
+    add_options(start_parser)
+
     chat_parser = sub.add_parser("chat", help="stay open: retrieve, then explain with the local model")
     chat_parser.add_argument("--guide", action="store_true", help="print the how-to and exit")
+
+    chat_parser.add_argument("--session", help="resume a named local conversation")
+    chat_parser.add_argument("--search-only", action="store_true", help="keep retrieval warm without a writer")
+    maintenance = chat_parser.add_mutually_exclusive_group()
+    maintenance.add_argument("--backup-to", type=Path)
+    maintenance.add_argument("--restore-from", type=Path)
+    add_options(chat_parser)
+    chat_parser.add_argument("--progress", action="store_true", help="emit stage events to stderr")
+
+    evaluate = sub.add_parser("eval", help="measure PDF page retrieval without the writer")
+    evaluate.add_argument("--set", type=Path)
+    evaluate.add_argument("--followups", choices=("raw", "legacy", "resolved"))
+    evaluate.add_argument("--k", type=int, default=5, help="MRR and recall cutoff (always fetch at least 5)")
+    evaluate.add_argument("--split", choices=("dev", "heldout", "all"), default="dev")
+    evaluate.add_argument("--label", help="result filename stem under eval/results/")
 
     sub.add_parser("check", help="assert retrieval against the example note")
 
@@ -451,20 +707,34 @@ def main() -> None:
     sub.add_parser("serve", help="refuses: does not start a server")
 
     args = parser.parse_args()
+    if args.cmd in ("ask", "draft", "chat", "start"):
+        os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")
+        try:
+            limits = options(args)
+        except ValueError as exc:
+            parser.error(str(exc))
+    if args.cmd == "start":
+        try:
+            raise SystemExit(_start(args.data, args.session, limits))
+        except (RuntimeError, ValueError, OSError) as exc:
+            raise SystemExit(str(exc)) from None
     if args.cmd == "index":
         from src.rag.engine import index_catalog
 
-        manifest = index_catalog(rebuild=True, data_dir=args.data)
+        try:
+            manifest = index_catalog(rebuild=True, data_dir=args.data)
+        except (RuntimeError, OSError, ValueError) as exc:
+            raise SystemExit(str(exc)) from None
         print(f"chunk_count={manifest['chunk_count']}")
         return
     if args.cmd == "ask":
-        from src.rag.engine import answer_question
         from src.rag.theme import terminal_color
-        from src.rag.view import render_ask
 
-        answer = answer_question(args.question, k=args.k)
         root = Path(__file__).resolve().parents[2]
-        print(render_ask(args.question, answer, color=terminal_color(), root=root))
+        try:
+            print(_ask_text(args.question, limits.k, root, terminal_color()))
+        except (RuntimeError, OSError, ValueError) as exc:
+            raise SystemExit(str(exc)) from None
         return
     if args.cmd == "draft":
         from src.rag.draft import (
@@ -516,68 +786,61 @@ def main() -> None:
             question = args.question or ", ".join(parts)
             print(note, end="", flush=True)
             try:
-                raw = complete_chat(SYSTEM, user_message_from_note(question, note))
+                raw = complete_chat(SYSTEM, user_message_from_note(question, note), limits=limits)
             except Exception as exc:
-                print(draft_tail(f"The model did not answer ({exc.__class__.__name__}: {exc})."))
+                print(draft_tail(_writer_failure(exc)))
                 return
             paragraph = guard_text(
-                raw,
+                raw.text,
                 note,
                 "es" if is_spanish(question) else "en",
             )
-            print(draft_tail(paragraph))
+            print(draft_tail("\n".join((paragraph, *raw.notices))))
             return
+        from src.rag.chat import Trace, Turn, plain_prose
         from src.rag.steer import ADVICE_REPLY, advice_request
+        from src.rag.theme import terminal_color
 
         if advice_request(args.question):
             print(ADVICE_REPLY)
             return
-        from src.rag.draft import (
-            READING,
-            catalog_readings,
-            draft_reading,
-            guard_text,
-            pack_hits,
-            panel_and_support,
-            reading_message,
-        )
-        from src.rag.engine import file_chunks, retrieve
-        from src.rag.theme import terminal_color
+        import sys
 
-        root = Path(__file__).resolve().parents[2]
-        panel, grounded, language = panel_and_support(
-            args.question,
-            retrieve(args.question, k=args.k),
-            color=terminal_color(),
-            root=root,
-        )
-        print(panel, flush=True)
-        if not grounded:
-            return
-        packed = pack_hits(grounded)
-        readings = catalog_readings(packed, file_chunks)
-        corpus = "\n".join(reading.text for reading in readings)
+        def emit(step):
+            if args.progress or sys.stdout.isatty():
+                print(f"  {step.stage} · {step.detail}", file=sys.stderr, flush=True)
+
         try:
-            raw = complete_chat(READING, reading_message(args.question, readings, root))
-        except Exception as exc:
-            print(
-                draft_reading(
-                    f"The model did not answer ({exc.__class__.__name__}: {exc}).",
-                    readings,
-                    root,
-                )
-            )
-            return
-        paragraph = guard_text(raw, corpus, language)
-        print(draft_reading(paragraph, readings, root))
+            turn = _catalog_turn(args.question, Trace, Turn, plain_prose, terminal_color(),
+                                 Path(__file__).resolve().parents[2], limits=limits, emit=emit)
+        except (RuntimeError, OSError, ValueError) as exc:
+            raise SystemExit(str(exc)) from None
+        print(turn.text)
         return
     if args.cmd == "chat":
+        if args.backup_to or args.restore_from:
+            path = Path(__file__).resolve().parents[2] / "rag_index/sessions.sqlite3"
+            try:
+                print(maintain(path, args.restore_from or args.backup_to,
+                               restore=args.restore_from is not None))
+            except (RuntimeError, ValueError, OSError) as exc:
+                raise SystemExit(str(exc)) from None
+            return
         if args.guide:
             from src.rag.chat import HOWTO
 
             print(HOWTO, end="")
             return
-        raise SystemExit(_chat())
+        raise SystemExit(_chat(args.session, limits, search_only=args.search_only, progress=args.progress))
+    if args.cmd == "eval":
+        from src.rag.evaluation import run_eval
+
+        try:
+            default = "nasa_followups_v1" if args.followups else "nasa_v1"
+            run_eval(args.set or Path(f"eval/{default}.jsonl"), args.split, args.k, args.label, args.followups)
+        except (OSError, ValueError, RuntimeError) as exc:
+            raise SystemExit(str(exc)) from None
+        return
     if args.cmd == "check":
         from src.rag.check import run_check
 

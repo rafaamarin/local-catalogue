@@ -6,6 +6,7 @@ readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
     "duckdb>=2.0.0",
+    "filelock",
     "httpx>=0.28.1",
     "openpyxl>=3.1",
     "pandas>=2.3.3",
