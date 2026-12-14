@@ -421,14 +421,36 @@ _NUMBER_WORDS.update(zip(
 _QUANTITY = re.compile(
     r"(?<![\w.,])([+-]?\d+(?:[.,]\d+)*|"
     + "|".join(_NUMBER_WORDS)
-    + r")(?=\W|$)(?:\s+(hundred|thousand|million|billion|millones?|mil)\b)?"
-      r"(?:[ -]*(?:(?:large|small|additional|approximately|grandes|pequeñas)\s+)?"
-      r"(%|(?:(?:square|cubic|cuadrados|cúbicos)\s+)?[^\W\d_]+))?",
+    + r")(?=\W|$)(?:\s+(hundred|thousand|million|billion|millones?|mil)\b)?",
     re.I,
 )
+_UNIT = re.compile(
+    r"(?:\s+(\d+(?:[.,]\d+)*[-‐‑][^\W\d_]+)(?=\s))?"
+    r"[\s‐‑-]*(?:(?:large|small|additional|approximately|grandes|pequeñas)\s+)?"
+    r"(%|(?:(?:square|cubic|cuadrados|cúbicos)\s+)?[^\W\d_]+)"
+)
+_PLURAL_NOUN = re.compile(r"\s+([^\W\d_]{2,}(?<!s)s)\b")
+_MEASUREMENT = re.compile(r"%|percent|pounds?|lbs?|tons?|kg|km|miles?|(?:kilo)?met(?:er|re)s?|volts?")
 _NONUNITS = {"a", "an", "and", "at", "by", "for", "in", "is", "of", "on", "or", "the", "was",
              "were", "with", "de", "en", "el", "la", "y"}
 _LENGTH_NOTICE = "Writer stopped at its length limit."
+
+
+def _quantity_unit(text: str, start: int) -> str:
+    """Look past one measured adjective without consuming its independent number."""
+    suffix = _UNIT.match(text, start)
+    if not suffix:
+        return ""
+    modifier, unit = suffix.groups()
+    if unit in _NONUNITS:
+        return ""
+    if _MEASUREMENT.fullmatch(unit):
+        return "" if modifier else unit
+    # Keep "reaction wheels" distinct from "reaction sensors".
+    if not unit.endswith("s") and text[suffix.start(2) - 1].isspace():
+        if noun := _PLURAL_NOUN.match(text, suffix.end()):
+            return unit + " " + noun[1]
+    return unit
 
 
 def _quantities(text: str) -> list[tuple[str, str]]:
@@ -437,12 +459,11 @@ def _quantities(text: str) -> list[tuple[str, str]]:
     found = []
     text = text.casefold()
     for match in _QUANTITY.finditer(text):
-        number, multiplier, unit = match.groups()
+        number, multiplier = match.groups()
         if number in ("one", "uno") and re.search(r"\b(?:each|this|that|which|cada)\s+$",
                                                      text[:match.start()]):
             continue
-        if unit in _NONUNITS:
-            unit = None
+        unit = _quantity_unit(text, match.end())
         if not unit and not multiplier and number in _NUMBER_WORDS:
             continue
         normalized = ("%" if unit in ("percent", "%") else

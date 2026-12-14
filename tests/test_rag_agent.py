@@ -145,6 +145,41 @@ class AgentTest(unittest.TestCase):
         wheels = [Reading("a", "p. 2", "Four 100-pound wheels shift the machine.")]
         self.assertEqual(guard_cited("Each one weighs 100 pounds [1].", wheels, "en").kind, "cited")
 
+    def test_count_and_hyphenated_measurement_are_independent(self):
+        source = ("In the middle of the spacecraft, near its center of gravity, are four "
+                  "100-pound reaction wheels used to reorient the observatory.")
+        answer = "Hubble uses four reaction wheels, each weighing 100 pounds."
+        pages = [Reading("hst.pdf", "p. 2", source)]
+        reply = guard_cited(answer, pages, "en")
+        self.assertEqual(reply.kind, "uncited")
+        self.assertEqual(reply.text, "Uncited draft · verify against the passages\n" + answer)
+        self.assertEqual(guard_cited(answer.replace("four", "4"), pages, "en").kind, "uncited")
+        for claim in (answer.replace("four", "six"), answer.replace("100", "200"),
+                      "Hubble uses six 100-pound reaction wheels.", "Hubble uses 100 reaction wheels.",
+                      "Each weighs four pounds.", "They weigh 100 tons.", "There are 11,000 people."):
+            with self.subTest(claim=claim):
+                self.assertEqual(guard_cited(claim, pages, "en").kind, "excerpt")
+
+    def test_count_stays_with_its_noun_on_the_cited_page(self):
+        claim = "Hubble uses four reaction wheels [1]."
+        correct = Reading("hst.pdf", "p. 2", "Hubble has 4 100-pound reaction wheels.")
+        self.assertEqual(guard_cited(claim, [correct], "en").kind, "cited")
+        for source in ("Four batteries power the reaction wheels.",
+                       "Four 100-pound batteries drive the reaction wheels.",
+                       "Four reaction sensors monitor the wheels.",
+                       "Four 100-pound reaction sensors monitor the wheels."):
+            with self.subTest(source=source):
+                pages = [Reading("hst.pdf", "p. 1", source), correct]
+                self.assertEqual(guard_cited(claim, pages, "en").kind, "excerpt")
+
+    def test_measured_values_cannot_trade_units(self):
+        pages = [Reading("a", "p. 2", "546 km across. 11.5 percent less. 100 tons.")]
+        for claim in ("546 km [1].", "11.5% [1].", "100 tons [1]."):
+            self.assertEqual(guard_cited(claim, pages, "en").kind, "cited")
+        pages = [Reading("a", "p. 2", "546 miles. 11.5 volts. 100 pounds.")]
+        for claim in ("546 km.", "11.5 tons.", "100 percent.", "546 pounds."):
+            self.assertEqual(guard_cited(claim, pages, "en").kind, "excerpt")
+
     def test_mixed_reply_never_promotes_invalid_claims(self):
         pages = [Reading("a", "p. 2", "Six large batteries store power. 11.5 volts. 546 miles.")]
         reply = guard_cited("Six large batteries store power [1]. Hubble uses stored energy. "
