@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
@@ -490,6 +491,8 @@ _EMBED_MAX_TOKENS = 8192
 _EMBED_CLIP_CHARS = 32768
 _QUERY_CACHE_LIMIT = 128
 _QUERY_MEMORY: dict[tuple[str, str, str], list[float]] = {}
+_QUERY_MEMORY_LOCK = RLock()
+_QUERY_CACHE_VERSION = 1
 
 
 def group_embed_indexes(
@@ -594,73 +597,86 @@ def _unpack_vector(payload: str) -> list[float] | None:
     import struct
 
     try:
-        raw = base64.b64decode(payload)
+        raw = base64.b64decode(payload, validate=True)
         count = len(raw) // 4
         if count * 4 != len(raw) or count != EMBED_DIM:
             return None
-        return list(struct.unpack(f"<{count}f", raw))
+        vector = list(struct.unpack(f"<{count}f", raw))
+        return vector if any(vector) and all(map(math.isfinite, vector)) else None
     except (ValueError, struct.error):
         return None
 
 
-def _read_query_cache(path: Path, key: str | None = None) -> dict[str, list[float]]:
-    key = key or embedding_identity().key
-    if not path.is_file():
-        return {}
+def _read_cache_payload(path: Path, key: str) -> dict[str, str] | None:
+    """None protects a newer format. Other failures are disposable cache misses."""
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+    except (OSError, ValueError, RecursionError):
         return {}
-    if not isinstance(payload, dict) or payload.get("model") != key:
+    if not isinstance(payload, dict):
         return {}
+    version = payload.get("version")
+    if isinstance(version, int) and version > _QUERY_CACHE_VERSION:
+        return None
     items = payload.get("items")
-    if not isinstance(items, dict):
+    if version != _QUERY_CACHE_VERSION or payload.get("embedding_key") != key or not isinstance(items, dict):
         return {}
-    found: dict[str, list[float]] = {}
-    for key, packed in items.items():
-        if not isinstance(key, str) or not isinstance(packed, str):
-            continue
-        vector = _unpack_vector(packed)
-        if vector is not None:
-            found[key] = vector
-    return found
+    if len(items) > _QUERY_CACHE_LIMIT:
+        return {}
+    return {digest: packed for digest, packed in items.items()
+            if re.fullmatch(r"[0-9a-f]{64}", digest) and isinstance(packed, str)}
 
 
-def _write_query_cache(path: Path, items: dict[str, list[float]], key: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    payload = {
-        "model": key,
-        "items": {key: _pack_vector(value) for key, value in items.items()},
-    }
+def _read_query_cache(path: Path, key: str | None = None) -> dict[str, list[float]]:
+    return {digest: vector for digest, packed in
+            (_read_cache_payload(path, key or embedding_identity().key) or {}).items()
+            if (vector := _unpack_vector(packed)) is not None}
+
+
+def _write_query_cache(path: Path, items: dict[str, str], key: str) -> None:
+    payload = {"version": _QUERY_CACHE_VERSION, "embedding_key": key, "items": items}
     with tempfile.TemporaryDirectory(dir=path.parent) as tmp:
         temporary = Path(tmp) / path.name
-        temporary.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        temporary.write_text(json.dumps(payload), encoding="utf-8")
         temporary.replace(path)
 
 
 def cached_query_vector(question: str, path: Path | None = None, *, identity: Embedder | None = None) -> list[float]:
-    """Return the query vector. A repeat question skips the embedder."""
+    """Cache only the vector for the exact search text and embedding identity."""
     path = path or _query_cache_path()
     identity = identity or embedding_identity()
     key = identity.key
-    memory_key = (str(path), key, question)
-    cached = _QUERY_MEMORY.get(memory_key)
+    digest = hashlib.sha256(question.encode()).hexdigest()
+    memory_key = (str(path.resolve()), key, digest)
+    with _QUERY_MEMORY_LOCK:
+        cached = _QUERY_MEMORY.get(memory_key)
     if cached is not None:
         return cached
-    items = _read_query_cache(path, key)
-    found = items.get(question)
-    if found is not None:
-        _QUERY_MEMORY[memory_key] = found
-        return found
-    vector = embed_texts([question], prompt_name=QUERY_PROMPT, identity=identity)[0]
-    items.pop(question, None)
-    items[question] = vector
-    while len(items) > _QUERY_CACHE_LIMIT:
-        dropped = next(iter(items))
-        del items[dropped]
-        _QUERY_MEMORY.pop((str(path), key, dropped), None)
-    _write_query_cache(path, items, key)
-    _QUERY_MEMORY[memory_key] = vector
+    payload = _read_cache_payload(path, key)
+    vector = _unpack_vector((payload or {}).get(digest, ""))
+    if vector is None:
+        vector = embed_texts([question], prompt_name=QUERY_PROMPT, identity=identity)[0]
+        packed = _pack_vector(vector)
+        if _unpack_vector(packed) is None:
+            raise RuntimeError("Embedding produced a zero or invalid query vector.")
+        if payload is not None:
+            try:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                with FileLock(path.with_suffix(".write.lock"), timeout=0.15):
+                    latest = _read_cache_payload(path, key)
+                    if latest is not None:
+                        latest = {d: v for d, v in latest.items() if _unpack_vector(v) is not None}
+                        latest.pop(digest, None)
+                        latest[digest] = packed
+                        while len(latest) > _QUERY_CACHE_LIMIT:
+                            del latest[next(iter(latest))]
+                        _write_query_cache(path, latest, key)
+            except (OSError, Timeout):
+                pass
+    with _QUERY_MEMORY_LOCK:
+        _QUERY_MEMORY[memory_key] = vector
+        while len(_QUERY_MEMORY) > _QUERY_CACHE_LIMIT:
+            del _QUERY_MEMORY[next(iter(_QUERY_MEMORY))]
     return vector
 
 

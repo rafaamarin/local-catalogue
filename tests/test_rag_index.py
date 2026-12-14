@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -183,10 +185,79 @@ class ReliabilityTest(unittest.TestCase):
             for question in ("one", "two", "three", "two"):
                 cached_query_vector(question, path)
             self.assertEqual(embed.call_count, 3)
-            self.assertEqual(list(engine._read_query_cache(path)), ["two", "three"])
-            self.assertEqual([key[-1] for key in engine._QUERY_MEMORY], ["two", "three"])
+            digests = [hashlib.sha256(text.encode()).hexdigest() for text in ("two", "three")]
+            self.assertEqual(list(engine._read_query_cache(path)), digests)
+            self.assertEqual([key[-1] for key in engine._QUERY_MEMORY], digests)
             cached_query_vector("one", path)
             self.assertEqual(embed.call_count, 4)
+
+    def test_two_cache_writers_merge_distinct_misses(self):
+        barrier = threading.Barrier(2, timeout=5)
+        cache = self.root / "cache.json"
+        seen = []
+        def embed(*args, **kwargs):
+            barrier.wait()
+            return [[0.25] * EMBED_DIM]
+        def query(text):
+            seen.append(cached_query_vector(text, cache))
+        with patch.object(engine, "embed_texts", side_effect=embed):
+            workers = [threading.Thread(target=query, args=(text,)) for text in ("private one", "private two")]
+            for worker in workers:
+                worker.start()
+            for worker in workers:
+                worker.join(6)
+        self.assertEqual(len(seen), 2)
+        raw = cache.read_text()
+        self.assertNotIn("private", raw)
+        self.assertEqual(set(json.loads(raw)["items"]), {
+            hashlib.sha256(text.encode()).hexdigest() for text in ("private one", "private two")
+        })
+
+    def test_invalid_json_utf8_nan_and_short_vectors_reembed(self):
+        cache = self.root / "cache.json"
+        digest = hashlib.sha256(b"question").hexdigest()
+        key = engine.embedding_identity().key
+        for broken in (b"{", b"\xff", *(json.dumps({"version": 1, "embedding_key": key,
+                         "items": {digest: engine._pack_vector(vector)}}).encode()
+                         for vector in ([float("nan")] * EMBED_DIM, [1.0], [0.0] * EMBED_DIM))):
+            cache.write_bytes(broken)
+            engine._QUERY_MEMORY.clear()
+            self.assertEqual(cached_query_vector("question", cache), [0.25] * EMBED_DIM)
+            persisted = json.loads(cache.read_text())
+            self.assertEqual(persisted["version"], 1)
+            self.assertNotEqual(cache.read_bytes(), broken)
+        self.assertEqual(self.embed.call_count, 5)
+
+    def test_check_and_eval_leave_live_cache_unchanged(self):
+        from src.rag import check
+        from src.rag.evaluation import measure
+
+        self.file.write_text("The figure is 17 percent in the sample note.")
+        self.enterContext(patch.object(engine, "INDEX_DIR", self.root))
+        self.enterContext(patch.object(check, "DATA_EXAMPLE", self.data))
+        self.addCleanup(engine._close_snapshot)
+        index_catalog(data_dir=self.data)
+        retrieve("private cached question")
+        path = engine._query_cache_path()
+        live_bytes = path.read_bytes()
+        live_memory, live_reader = engine._QUERY_MEMORY, engine._snapshot
+        check.run_check()
+        measure([], 5)
+        self.assertEqual(path.read_bytes(), live_bytes)
+        self.assertIs(engine._QUERY_MEMORY, live_memory)
+        self.assertIs(engine._snapshot, live_reader)
+
+    def test_restart_hit_skips_model_after_document_only_rebuild(self):
+        cache = self.root / "cache.json"
+        first = index_catalog(data_dir=self.data)
+        cached_query_vector("one", cache)
+        self.file.write_text("new document content")
+        second = index_catalog(data_dir=self.data)
+        self.assertEqual(first["embedding_key"], second["embedding_key"])
+        self.assertNotEqual(first["snapshot_id"], second["snapshot_id"])
+        engine._QUERY_MEMORY.clear()
+        self.embed.side_effect = AssertionError("cache hit must not load the embedder")
+        self.assertEqual(cached_query_vector("one", cache), [0.25] * EMBED_DIM)
 
     def setUp(self):
         tmp = tempfile.TemporaryDirectory(dir=engine.ROOT)
