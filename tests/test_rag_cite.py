@@ -627,7 +627,7 @@ class MemoryTest(unittest.TestCase):
         for question in questions[:5]:
             self.assertIn(question, users[5])
         self.assertIn(questions[0], users[5])
-        self.assertIn("Cited: high-id\n", users[5])
+        self.assertNotIn("Cited: high-id\n", users[5])
 
     def test_short_follow_up_searches_with_the_previous_question(self) -> None:
         from src.rag.draft import Earlier

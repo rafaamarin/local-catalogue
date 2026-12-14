@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from src.rag.cite import catalog_target, osc8
+from src.rag.draft import SourceRef
 from src.rag.session import SessionConflict
 from src.rag.theme import links_enabled, paint
 
@@ -57,6 +58,9 @@ class Trace:
     locator: str
     label: str = ""
     target: str = ""
+    ref: SourceRef | None = None
+    snapshot_id: str | None = None
+    historical: bool = False
 
 
 @dataclass
@@ -94,10 +98,11 @@ def explanation_text(body: str, *, failed: bool = False) -> str:
     return paint("accent", "Explanation", bold=True) + "\n" + shown
 
 
-def run_chat(inputs, write, *, ask, sources, reindex, opener=None, thread=None, sessions=None, new=None) -> int:
+def run_chat(inputs, write, *, ask, sources, reindex, opener=None, thread=None, sessions=None, new=None,
+             initial_traces=(), revalidate=None) -> int:
     """Read lines until /quit or the iterator ends. Return 0."""
     write(_banner())
-    traces: list[Trace] = []
+    traces = list(initial_traces)
     write(_prompt())
     try:
         for raw in inputs:
@@ -113,6 +118,8 @@ def run_chat(inputs, write, *, ask, sources, reindex, opener=None, thread=None, 
                 write(_ended(sources()))
             elif line == "/index":
                 write(_ended(reindex()))
+                if revalidate:
+                    traces = [revalidate(trace) for trace in traces]
             elif line == "/guide":
                 write(_ended(HOWTO))
             elif line == "/sessions" and sessions:
@@ -127,7 +134,7 @@ def run_chat(inputs, write, *, ask, sources, reindex, opener=None, thread=None, 
                 text = thread() if thread is not None else "This session has no turns yet."
                 write(_ended(text))
             elif line.startswith("/"):
-                traces = _command(line, traces, write, opener)
+                traces = _command(line, traces, write, opener, revalidate)
             else:
                 progress = QueryProgress()
                 write(_ended(paint("dim", progress.start().rstrip("\n"))))
@@ -236,7 +243,7 @@ def format_sources(manifest: dict) -> str:
     return "\n".join(lines)
 
 
-def _command(line: str, traces: list[Trace], write, opener=None) -> list[Trace]:
+def _command(line: str, traces: list[Trace], write, opener=None, revalidate=None) -> list[Trace]:
     parts = line.split()
     if parts[0] != "/open":
         write("Unknown command. /help lists them.\n")
@@ -252,6 +259,8 @@ def _command(line: str, traces: list[Trace], write, opener=None) -> list[Trace]:
         write(f"There is no trace {number}. The last answer has {len(traces)}.\n")
         return traces
     trace = traces[number - 1]
+    if revalidate:
+        trace = traces[number - 1] = revalidate(trace)
     write(open_document(trace))
     if not trace.target:
         write("No file for this trace.\n")
@@ -270,7 +279,8 @@ def trace_lines(traces: list[Trace]) -> str:
     lines = []
     for n, trace in enumerate(traces, 1):
         source = osc8(trace.target, trace.source) if links_enabled() else trace.source
-        lines.append(f"[{n}] Read {trace.locator} · {source}")
+        status = "Historical" if trace.historical else "Read"
+        lines.append(f"[{n}] {status} {trace.locator} · {source}")
     return "\n".join(lines)
 
 
@@ -280,7 +290,8 @@ def open_document(trace: Trace) -> str:
     if links_enabled() and trace.target:
         source = osc8(trace.target, source)
     locator = paint("dim", " · " + trace.locator) if trace.locator else ""
-    heading = paint("accent", "Document", bold=True)
+    title = "Historical passage · source changed or unavailable" if trace.historical else "Document"
+    heading = paint("accent", title, bold=True)
     return f"{heading}\n{source}{locator}\n{trace.text}\n"
 
 

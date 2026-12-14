@@ -10,13 +10,13 @@ import warnings
 import sqlite3
 import uuid
 from contextlib import contextmanager, closing
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from filelock import FileLock, Timeout
 
-from src.rag.draft import Earlier, THREAD_CAP, fit_turns
+from src.rag.draft import Earlier, SourceRef, THREAD_CAP, fit_turns
 
 if TYPE_CHECKING:
     from src.rag.engine import Hit
@@ -245,25 +245,45 @@ class Session:
         return db.execute("SELECT coalesce(max(id), 0) FROM turns WHERE session=?",
                           (self.name,)).fetchone()[0]
 
+    _SELECT = "SELECT id, question, answer, cited, hint, kind, refs, snapshot_id FROM turns"
+
+    def _turn(self, row) -> Earlier:
+        row_id, question, answer, ids, hint, kind, raw_refs, snapshot = row
+        try:
+            cited = _text_array(ids)
+            items = json.loads(raw_refs)
+            if not isinstance(items, list):
+                raise ValueError("Expected a source array")
+            refs = tuple(SourceRef(**item) for item in items)
+            if any(type(ref.slot) is not int or ref.slot != slot or
+                   any(not isinstance(value, str) for key, value in asdict(ref).items() if key != "slot")
+                   for slot, ref in enumerate(refs, 1)):
+                raise ValueError("Invalid source reference")
+        except (TypeError, ValueError):
+            cited, hint, refs = (), "", ()
+            if row_id not in self._warned:
+                warnings.warn(f"Session turn {row_id} has malformed references.", stacklevel=2)
+                self._warned.add(row_id)
+        return Earlier(question, answer, cited, hint if kind == "cited" else "", kind, refs, snapshot)
+
+    def latest(self) -> Earlier | None:
+        with self._connect() as db:
+            row = db.execute(self._SELECT + " WHERE session=? ORDER BY id DESC LIMIT 1",
+                             (self.name,)).fetchone()
+        return self._turn(row) if row else None
+
     def refresh(self) -> int:
         with self._connect() as db:
             db.execute("BEGIN")
             head = self._head(db)
             turns = []
             if self.budget > 0:
-                rows = db.execute("""SELECT id, question, answer, cited, hint, kind FROM turns
-                                     WHERE session=? ORDER BY id DESC""", (self.name,))
+                rows = db.execute(self._SELECT + " WHERE session=? ORDER BY id DESC", (self.name,))
                 size = 0
-                for row_id, q, a, ids, hint, kind in rows:
-                    try:
-                        cited = _text_array(ids)
-                    except (TypeError, ValueError):
-                        cited, hint = (), ""
-                        if row_id not in self._warned:
-                            warnings.warn(f"Session turn {row_id} has malformed references.", stacklevel=2)
-                            self._warned.add(row_id)
-                    turns.append(Earlier(q, a, cited, hint if kind == "cited" else "", kind))
-                    size += len(q) + len(a)
+                for row in rows:
+                    turn = self._turn(row)
+                    turns.append(turn)
+                    size += len(turn.question) + len(turn.answer)
                     if size >= self.budget:
                         break
         self.turns = fit_turns(turns[::-1], self.budget)
@@ -298,9 +318,10 @@ class Session:
             conflict = request.session != self.name or (not duplicate and self._head(db) != request.head)
             if not duplicate and not conflict:
                 db.execute("""INSERT INTO turns(session, question, answer, cited, hint,
-                              request_id, search_text, kind, refs) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                              request_id, search_text, kind, refs, snapshot_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                            (self.name, turn.question, turn.answer, json.dumps(turn.cited), turn.hint,
-                            request.id, turn.question, turn.kind or ("cited" if turn.cited else "uncited"), "[]"))
+                            request.id, turn.question, turn.kind or ("cited" if turn.cited else "uncited"),
+                            json.dumps([asdict(ref) for ref in turn.refs]), turn.snapshot_id))
         self.refresh()
         if conflict:
             raise SessionConflict()

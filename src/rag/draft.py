@@ -55,12 +55,26 @@ class Reading:
 
 
 @dataclass(frozen=True)
+class SourceRef:
+    slot: int
+    path: str
+    locator: str
+    chunk_id: str
+    source_sha256: str
+    anchor_sha256: str
+    span: str
+    passage: str
+
+
+@dataclass(frozen=True)
 class Earlier:
     question: str
     answer: str
     cited: tuple[str, ...]
     hint: str = ""
     kind: str = ""
+    refs: tuple[SourceRef, ...] = ()
+    snapshot_id: str | None = None
 
 
 _LOC_PAGE_RE = re.compile(r"^(?:p\. (\d+)|page:(\d+))")
@@ -214,9 +228,9 @@ def catalog_readings(
 def display_path(source_path: str, root: Path | None) -> str:
     if root is None:
         return source_path
-    from src.rag.cite import catalog_target
+    from src.rag.cite import exact_catalog_target
 
-    relative, _uri = catalog_target(source_path, root)
+    relative, _uri = exact_catalog_target(source_path, root)
     return relative or source_path
 
 

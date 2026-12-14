@@ -277,6 +277,53 @@ class ReliabilityTest(unittest.TestCase):
         self.embed = self.enterContext(patch.object(engine, "embed_texts",
                                                    return_value=[[0.25] * EMBED_DIM]))
 
+    def test_same_id_new_body_never_rebinds(self):
+        from src.rag.__main__ import _chat_turn
+        from src.rag.cite import live_reference
+        from src.rag.draft import Completion
+
+        self.enterContext(patch.object(engine, "INDEX_DIR", self.root))
+        self.addCleanup(engine._close_snapshot)
+        self.file.write_text("Original catalog evidence says that the wheel aligns the machine.")
+        path = self.root / "sessions.sqlite3"
+        prior = index_catalog(data_dir=self.data)
+        with patch("src.rag.__main__.complete_chat", return_value=Completion(
+                "The wheel aligns the machine [1].")):
+            _chat_turn("What does the wheel do?", root=engine.ROOT, recall=Session(path, "orbit"))
+        old = Session(path, "orbit", budget=0).latest()
+        ref, = old.refs
+        self.assertEqual(old.snapshot_id, prior["snapshot_id"])
+        self.assertIsNotNone(live_reference(ref, old.snapshot_id, engine.ROOT))
+        neighbor = self.data / "other.txt"
+        neighbor.write_text("Unrelated new source")
+        self.embed.return_value = [[0.25] * EMBED_DIM] * 2
+        index_catalog(data_dir=self.data)
+        self.assertIsNotNone(live_reference(ref, old.snapshot_id, engine.ROOT))
+        self.file.write_text("The wheel now turns the entire generator.")
+        self.assertIsNone(live_reference(ref, old.snapshot_id, engine.ROOT))
+        index_catalog(data_dir=self.data)
+        self.assertEqual(engine.file_chunks(ref.path)[0].chunk_id, ref.chunk_id)
+        self.assertIsNone(live_reference(ref, old.snapshot_id, engine.ROOT))
+        replay = """
+from pathlib import Path
+import sys
+from src.rag.session import Session
+turn = Session(Path(sys.argv[1]), "orbit", 0).latest()
+print(turn.refs[0].passage)
+"""
+        process = subprocess.run([sys.executable, "-c", replay, str(path)],
+                                 check=True, capture_output=True, text=True, timeout=10)
+        self.assertIn("Original catalog evidence", process.stdout)
+        from src.rag.__main__ import _revalidate_trace, _saved_traces
+        from src.rag.chat import run_chat
+        output, opened = [], []
+        run_chat(["/open 1"], output.append, ask=self.fail, sources=self.fail, reindex=self.fail,
+                 initial_traces=_saved_traces(Session(path, "orbit", 0).latest(), engine.ROOT),
+                 revalidate=lambda trace: _revalidate_trace(trace, engine.ROOT), opener=opened.append)
+        self.assertIn("Historical passage", "".join(output))
+        self.assertIn("Original catalog evidence", "".join(output))
+        self.assertEqual(opened, [])
+
     def test_corrupt_duckdb_rebuild_preserves_sessions(self):
         saved = index_catalog(data_dir=self.data)
         session = self.root / "sessions.sqlite3"

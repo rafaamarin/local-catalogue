@@ -11,7 +11,7 @@ import textwrap
 from dataclasses import dataclass
 from pathlib import Path
 
-from src.rag.cite import catalog_target, osc8
+from src.rag.cite import exact_catalog_target, osc8
 from src.rag.engine import CLOSING, INSUFFICIENT, Answer, Hit, short_quote, supporting_hits
 from src.rag.ranking import Decision, LOW_CONFIDENCE
 from src.rag.theme import color_scope, links_enabled, paint, visible_width
@@ -119,7 +119,7 @@ def _linked_meta(path: str, locator: str, width: int, root: Path | None) -> str:
     plain = _meta(path, locator, width)
     if root is None or not links_enabled():
         return plain
-    _relative, uri = catalog_target(path, root)
+    _relative, uri = exact_catalog_target(path, root)
     if not uri:
         return plain
     label = _path_label(path, locator, width)

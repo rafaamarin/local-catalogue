@@ -11,7 +11,7 @@ from pathlib import Path
 
 import httpx
 
-from src.rag.draft import Completion, Earlier, Reply, thread_text
+from src.rag.draft import Completion, Earlier, Reply, SourceRef, thread_text
 from src.rag.options import Options, add_options, options
 from src.rag.session import Request, Session, active_chat, maintain, resolve, source_hint
 
@@ -135,10 +135,11 @@ def complete_chat(system: str, user: str, limits: Options = Options(),
 
 
 def _remember(recall, question: str, answer: str, cited: tuple[str, ...], hint: str = "",
-              *, request: Request | None = None, kind: str = "") -> None:
+              *, request: Request | None = None, kind: str = "",
+              refs: tuple[SourceRef, ...] = (), snapshot_id: str | None = None) -> None:
     if recall is None:
         return
-    turn = Earlier(question, answer, cited, hint, kind)
+    turn = Earlier(question, answer, cited, hint, kind, refs, snapshot_id)
     if request is None:
         recall.remember(turn)
     else:
@@ -258,6 +259,8 @@ def _interactive_chat(name: str | None, limits: Options) -> int:
             thread=lambda: thread_text(recall.turns),
             sessions=recall.listing,
             new=recall.new,
+            initial_traces=_saved_traces(recall.latest(), root),
+            revalidate=lambda trace: _revalidate_trace(trace, root),
         )
     finally:
         set_enabled(False)
@@ -278,13 +281,13 @@ def _chat_turn(line: str, *, color: bool = False, root: Path | None = None, reca
 
 
 def _cited_traces(trace_type, hits, root: Path | None):
-    from src.rag.cite import catalog_target
+    from src.rag.cite import exact_catalog_target
 
     traces = []
     for hit in hits:
         source, target = hit.source_path, ""
         if root is not None:
-            relative, uri = catalog_target(hit.source_path, root)
+            relative, uri = exact_catalog_target(hit.source_path, root)
             if relative:
                 source, target = relative, uri
         traces.append(
@@ -296,6 +299,44 @@ def _cited_traces(trace_type, hits, root: Path | None):
             )
         )
     return traces
+
+
+def _revalidate_trace(trace, root: Path):
+    from src.rag.cite import live_reference
+
+    if trace.ref is None:
+        return trace
+    live = live_reference(trace.ref, trace.snapshot_id, root)
+    return replace(trace, target=live[0] if live else "", historical=live is None)
+
+
+def _saved_traces(turn: Earlier | None, root: Path):
+    from src.rag.chat import Trace
+
+    if turn is None:
+        return []
+    return [_revalidate_trace(Trace(ref.passage, ref.path, ref.span,
+                                    ref=ref, snapshot_id=turn.snapshot_id), root)
+            for ref in turn.refs]
+
+
+def _verified_prior(turns, root: Path | None):
+    from src.rag.cite import live_reference
+
+    prior = []
+    for turn in turns:
+        if turn.kind == "":
+            prior.append(turn)
+            continue
+        hint = ""
+        if turn.kind == "cited" and root:
+            for ref in turn.refs:
+                if ref.chunk_id in turn.cited and (live := live_reference(ref, turn.snapshot_id, root)):
+                    hint = source_hint(live[1])
+                    break
+        kind = "legacy" if turn.kind == "cited" and not hint else turn.kind
+        prior.append(replace(turn, hint=hint, kind=kind))
+    return prior
 
 
 def _explained(paragraph: str, passage: str, explanation_text) -> str:
@@ -329,8 +370,11 @@ def _catalog_turn(
     from src.rag.theme import color_scope, paint
 
     with color_scope(color):
-        with catalog_read():
-            query = resolve(question, recall.turns if recall else [])
+        from src.rag.cite import anchor_digest
+
+        with catalog_read() as catalog:
+            prior = _verified_prior(recall.turns if recall else [], root)
+            query = resolve(question, prior)
             emit = emit or (lambda step: None)
             evidence = gather(question, limits, emit, query)
             if not evidence.anchors:
@@ -343,7 +387,6 @@ def _catalog_turn(
                 return turn_type(body, traces)
 
             # Keep prompt slots, trace cards and /open aligned after trimming.
-            prior = recall.turns if recall else []
             images = []
             budget = limits
             if limits.images:
@@ -363,10 +406,20 @@ def _catalog_turn(
             images = [image for image in images if image.citation <= len(prompt.readings)]
             readings = prompt.readings
             packed = evidence.anchors[:len(readings)]
+            manifest = catalog.manifest or {}
+            snapshot_id = manifest.get("snapshot_id")
+            hashes = manifest.get("inputs", {})
+            refs = tuple(SourceRef(slot, hit.source_path, hit.locator, hit.chunk_id,
+                                   hashes.get(hit.source_path, ""), anchor_digest(hit.chunk_text),
+                                   reading.span, reading.text)
+                         for slot, (hit, reading) in enumerate(zip(packed, readings), 1)) if snapshot_id else ()
+
         language = "es" if is_spanish(question) else "en"
         traces = _cited_traces(trace_type, packed, root)
         for trace, reading in zip(traces, readings):
             trace.text, trace.locator = reading.text, reading.span
+        for trace, ref in zip(traces, refs):
+            trace.ref, trace.snapshot_id = ref, snapshot_id
         lines = trace_lines(traces)
         if evidence.low_confidence:
             lines += "\n" + LOW_CONFIDENCE
@@ -408,11 +461,13 @@ def _catalog_turn(
             return turn_type(lines, traces)
         except Exception as exc:
             note = _writer_failure(exc)
-            _remember(recall, question, note, (), request=request, kind="error")
+            _remember(recall, question, note, (), request=request, kind="error",
+                      refs=refs, snapshot_id=snapshot_id)
             return turn_type(shown(note, failed=True), traces)
         cited = tuple(dict.fromkeys(packed[slot-1].chunk_id for slot in reply.cited_slots))
         hint = source_hint(packed[reply.cited_slots[0]-1]) if reply.kind == "cited" else ""
-        _remember(recall, question, reply.text, cited, hint, request=request, kind=reply.kind)
+        _remember(recall, question, reply.text, cited, hint, request=request, kind=reply.kind,
+                  refs=refs, snapshot_id=snapshot_id)
         return turn_type(shown("\n".join((reply.text, *reply.notices))), traces)
 
 
