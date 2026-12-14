@@ -66,10 +66,14 @@ _ENTITY = re.compile(r"\b[A-Z][a-zA-Z]+(?:['’]s)?\b|\b[A-Z]{2,}\b")
 def _dependent(question: str) -> bool:
     prefix = _ADDITIVE.match(question)
     clause = question[prefix.end():].strip() if prefix else question
-    # A full subject introduced ahead of a pronoun starts its own topic.
     pronoun = _ANAPHOR.search(clause)
     if pronoun:
-        opening = _TOPIC_OPENING.sub("", clause[:pronoun.start()]).strip()
+        opening = clause[:pronoun.start()]
+        # An auxiliary directly before the pronoun identifies it as the subject,
+        # even when an earlier phrase includes a place or other named entity.
+        if re.search(r"\b(?:is|are|was|were|does|did|do|has|have|can|will|would)\s+$", opening, re.I):
+            return True
+        opening = _TOPIC_OPENING.sub("", opening).strip()
         opening = re.sub(r"^(?:what|which|when|where|how|why|who)\b", "", opening, flags=re.I)
         return not _ENTITY.search(opening)
     return bool(prefix and len(clause.split()) <= 4)

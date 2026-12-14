@@ -285,6 +285,9 @@ print(resolve("How much does each one weigh?", s.turns))
         self.assertEqual(resolve(question, turns), question)
         follow = "How much does each one weigh?"
         self.assertEqual(resolve(follow, []), follow)
+        old = Earlier("How big is Hubble compared to a school bus?", "", ())
+        orbit = "How far above Earth does it orbit?"
+        self.assertEqual(resolve(orbit, [old]), orbit + " Hubble")
 
     def test_new_attribute_displaces_old_answer(self):
         from src.rag.__main__ import _chat_turn
