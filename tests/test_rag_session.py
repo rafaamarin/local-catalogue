@@ -2,6 +2,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -10,7 +11,7 @@ from src.rag import engine
 from src.rag.chat import Turn, Trace, run_chat
 from src.rag.draft import earlier_block
 from src.rag.evaluation import load_cases, measure
-from src.rag.session import Session, resolve
+from src.rag.session import Earlier, Session, SessionConflict, resolve
 
 
 class SessionTest(unittest.TestCase):
@@ -60,6 +61,44 @@ class SessionTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Unsupported"):
                 Session(path, "new")
             self.assertEqual(path.read_bytes(), saved)
+
+    def test_two_threads_same_head_one_commit_one_visible_conflict(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "sessions.db"
+            Session(path, "orbit")
+            barrier = threading.Barrier(2, timeout=5)
+            outcomes = []
+            def write(label):
+                session = Session(path, "orbit")
+                request = session.begin()
+                barrier.wait()
+                try:
+                    session.remember(Earlier(label, label, ()), request)
+                    outcomes.append(("committed", label))
+                except SessionConflict:
+                    outcomes.append(("conflict", session.turns[-1].answer))
+
+            workers = [threading.Thread(target=write, args=(label,)) for label in ("a", "b")]
+            for worker in workers:
+                worker.start()
+            for worker in workers:
+                worker.join(timeout=6)
+            winner = Session(path, "orbit").turns
+            self.assertEqual(len(winner), 1)
+            self.assertCountEqual(outcomes, [("conflict", winner[0].answer),
+                                            ("committed", winner[0].answer)])
+
+    def test_duplicate_request_after_restart_is_idempotent(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "sessions.db"
+            session = Session(path, "orbit")
+            request = session.begin()
+            Session(path, "other").remember(Earlier("independent", "saved", ()))
+            session.remember(Earlier("question", "answer", ()), request)
+            reopened = Session(path, "orbit")
+            reopened.remember(Earlier("different", "do not replace", ()), request)
+            self.assertEqual([turn.answer for turn in reopened.turns], ["answer"])
+            self.assertEqual(Session(path, "other").turns[0].answer, "saved")
 
     def test_restart_restores_full_turns_and_keeps_only_budgeted_prompt(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from src.rag.cite import catalog_target, osc8
+from src.rag.session import SessionConflict
 from src.rag.theme import links_enabled, paint
 
 HELP = (
@@ -135,6 +136,9 @@ def run_chat(inputs, write, *, ask, sources, reindex, opener=None, thread=None, 
                 except KeyboardInterrupt:
                     progress.finish()
                     return 0
+                except SessionConflict as exc:
+                    progress.finish()
+                    write(f"{exc}\nQuestion: {line}\n")
                 except Exception as exc:
                     progress.finish()
                     write(f"{paint('bad', 'Error:')} {exc}\n")

@@ -14,7 +14,7 @@ import httpx
 
 from src.rag.draft import Earlier, thread_text
 from src.rag.options import Options, add_options, options
-from src.rag.session import Session, resolve, source_hint
+from src.rag.session import Request, Session, resolve, source_hint
 
 if TYPE_CHECKING:
     from src.rag.images import PageImage
@@ -137,10 +137,15 @@ def complete_chat(system: str, user: str, limits: Options = Options(),
     return content
 
 
-def _remember(recall, question: str, answer: str, cited: tuple[str, ...], hint: str = "") -> None:
+def _remember(recall, question: str, answer: str, cited: tuple[str, ...], hint: str = "",
+              *, request: Request | None = None) -> None:
     if recall is None:
         return
-    recall.remember(Earlier(question, answer, cited, hint))
+    turn = Earlier(question, answer, cited, hint)
+    if request is None:
+        recall.remember(turn)
+    else:
+        recall.remember(turn, request)
 
 
 def _cited_ids(paragraph: str, packed) -> tuple[str, ...]:
@@ -272,12 +277,13 @@ def _chat_turn(line: str, *, color: bool = False, root: Path | None = None, reca
     from src.rag.chat import Trace, Turn, explanation_text, finding_cards, is_findings_line, plain_prose
     from src.rag.steer import ADVICE_REPLY, advice_request
 
+    request = recall.begin() if isinstance(recall, Session) else None
     if advice_request(line):
-        _remember(recall, line, ADVICE_REPLY, ())
+        _remember(recall, line, ADVICE_REPLY, (), request=request)
         return Turn(explanation_text(ADVICE_REPLY), [])
     if is_findings_line(line):
-        return _findings_turn(line, Trace, Turn, finding_cards, plain_prose, color, root, recall, limits)
-    return _catalog_turn(line, Trace, Turn, plain_prose, color, root, recall, limits, emit)
+        return _findings_turn(line, Trace, Turn, finding_cards, plain_prose, color, root, recall, limits, request)
+    return _catalog_turn(line, Trace, Turn, plain_prose, color, root, recall, limits, emit, request)
 
 
 def _cited_traces(trace_type, hits, root: Path | None):
@@ -316,6 +322,7 @@ def _catalog_turn(
     recall=None,
     limits: Options = Options(),
     emit=None,
+    request: Request | None = None,
 ):
     from src.rag.agent import Step, gather
     from src.rag.ranking import LOW_CONFIDENCE
@@ -336,7 +343,7 @@ def _catalog_turn(
         evidence = gather(question, limits, emit, query)
         if not evidence.anchors:
             panel, _, language = panel_and_support(question, evidence.hits, color=color, root=root)
-            _remember(recall, question, INSUFFICIENT[language], ())
+            _remember(recall, question, INSUFFICIENT[language], (), request=request)
             traces = _cited_traces(trace_type, evidence.hits, root)
             body = f"{LOW_CONFIDENCE}\n{panel}" if evidence.hits else panel
             if hypothesis_request(question):
@@ -408,11 +415,11 @@ def _catalog_turn(
             return turn_type(lines, traces)
         except Exception as exc:
             note = _writer_failure(exc)
-            _remember(recall, question, note, ())
+            _remember(recall, question, note, (), request=request)
             return turn_type(shown(note, failed=True), traces)
         cited = _cited_ids(paragraph, packed)
         hint = next((source_hint(h) for h in packed if h.chunk_id in cited), "")
-        _remember(recall, question, paragraph, cited, hint)
+        _remember(recall, question, paragraph, cited, hint, request=request)
         return turn_type(shown(paragraph), traces)
 
 
@@ -426,6 +433,7 @@ def _findings_turn(
     root: Path | None = None,
     recall=None,
     limits: Options = Options(),
+    request: Request | None = None,
 ):
     from src.rag.chat import explanation_text
     from src.rag.draft import SYSTEM, earlier_block, guard_text, user_message_from_note
@@ -437,7 +445,7 @@ def _findings_turn(
     with color_scope(color):
         parsed = _parse_fields(line)
         if isinstance(parsed, str):
-            _remember(recall, line, f"Unknown field: {parsed}", ())
+            _remember(recall, line, f"Unknown field: {parsed}", (), request=request)
             return turn_type(f"Unknown field: {parsed}", [])
         flags = {name: parsed.get(name) for name in ("outcome", "group", "statistic", "timepoint")}
         accepted, rejected = query_findings(load_findings(DEFAULT_FINDINGS), **flags)
@@ -446,7 +454,7 @@ def _findings_turn(
             names = ", ".join(str(row.get("record_id") or "") for row in rejected)
             shown = f"{shown}\n\nLeft out, value not in the quote: {names}"
         if not accepted:
-            _remember(recall, line, shown, ())
+            _remember(recall, line, shown, (), request=request)
             return turn_type(shown, traces)
         note = render_note(accepted, rejected, **flags)
 
@@ -464,12 +472,12 @@ def _findings_turn(
             return turn_type(shown, traces)
         except Exception as exc:
             failure = _writer_failure(exc)
-            _remember(recall, line, failure, _mentioned_records(failure, accepted))
+            _remember(recall, line, failure, _mentioned_records(failure, accepted), request=request)
             return turn_type(
                 _explained(failure, shown, lambda text: explanation_text(text, failed=True)),
                 traces,
             )
-        _remember(recall, line, paragraph, _mentioned_records(paragraph, accepted))
+        _remember(recall, line, paragraph, _mentioned_records(paragraph, accepted), request=request)
         return turn_type(_explained(paragraph, shown, explanation_text), traces)
 
 

@@ -7,6 +7,7 @@ import re
 import sqlite3
 import uuid
 from contextlib import contextmanager, closing
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -110,6 +111,18 @@ def migrate(db, path: Path) -> None:
         db.execute(f"PRAGMA user_version={_SCHEMA}")
 
 
+@dataclass(frozen=True)
+class Request:
+    session: str
+    head: int
+    id: str
+
+
+class SessionConflict(RuntimeError):
+    def __init__(self):
+        super().__init__("Session changed. Ask again.")
+
+
 class Session:
     def __init__(self, path: Path, name: str | None, budget: int = THREAD_CAP):
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -123,15 +136,31 @@ class Session:
                 migrate(db, path)
         with self._connect() as db:
             db.execute("INSERT OR IGNORE INTO sessions VALUES (?)", (self.name,))
-            rows = db.execute("""SELECT question, answer, cited, hint, kind FROM turns
-                                 WHERE session=? ORDER BY id DESC""", (self.name,))
-            size = 0
-            for q, a, ids, hint, kind in rows:
-                self.turns.append(Earlier(q, a, tuple(json.loads(ids)), hint if kind != "legacy" else ""))
-                size += len(q) + len(a)
-                if size >= budget:
-                    break
-        self.turns = fit_turns(self.turns[::-1], budget)
+        self.refresh()
+
+    def _head(self, db) -> int:
+        return db.execute("SELECT coalesce(max(id), 0) FROM turns WHERE session=?",
+                          (self.name,)).fetchone()[0]
+
+    def refresh(self) -> int:
+        with self._connect() as db:
+            db.execute("BEGIN")
+            head = self._head(db)
+            turns = []
+            if self.budget > 0:
+                rows = db.execute("""SELECT question, answer, cited, hint, kind FROM turns
+                                     WHERE session=? ORDER BY id DESC""", (self.name,))
+                size = 0
+                for q, a, ids, hint, kind in rows:
+                    turns.append(Earlier(q, a, tuple(json.loads(ids)), hint if kind != "legacy" else ""))
+                    size += len(q) + len(a)
+                    if size >= self.budget:
+                        break
+        self.turns = fit_turns(turns[::-1], self.budget)
+        return head
+
+    def begin(self) -> Request:
+        return Request(self.name, self.refresh(), uuid.uuid4().hex)
 
     @contextmanager
     def _connect(self):
@@ -147,13 +176,21 @@ class Session:
         if not re.fullmatch(r"[\w.-]{1,80}", name):
             raise ValueError("Use letters, numbers, dots, underscores or dashes for a session.")
 
-    def remember(self, turn: Earlier) -> None:
+    def remember(self, turn: Earlier, request: Request | None = None) -> None:
+        request = request or self.begin()
         with self._connect() as db:
-            db.execute("""INSERT INTO turns(session, question, answer, cited, hint,
-                          request_id, search_text, kind, refs) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                       (self.name, turn.question, turn.answer, json.dumps(turn.cited), turn.hint,
-                        uuid.uuid4().hex, turn.question, "cited" if turn.cited else "uncited", "[]"))
-        self.turns = fit_turns([*self.turns, turn], self.budget)
+            db.execute("BEGIN IMMEDIATE")
+            duplicate = db.execute("SELECT 1 FROM turns WHERE session=? AND request_id=?",
+                                   (request.session, request.id)).fetchone()
+            conflict = request.session != self.name or (not duplicate and self._head(db) != request.head)
+            if not duplicate and not conflict:
+                db.execute("""INSERT INTO turns(session, question, answer, cited, hint,
+                              request_id, search_text, kind, refs) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                           (self.name, turn.question, turn.answer, json.dumps(turn.cited), turn.hint,
+                            request.id, turn.question, "cited" if turn.cited else "uncited", "[]"))
+        self.refresh()
+        if conflict:
+            raise SessionConflict()
 
     def new(self, name: str = "") -> str:
         name = name or self._generate()
