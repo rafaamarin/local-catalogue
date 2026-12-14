@@ -1,6 +1,6 @@
 # Persistent catalog sessions and evidence retrieval
 
-**The hard set improved. The earlier v1 acceptance targets regressed.** On independent heldout, the branch found the right page first for 87.10% of answerable questions and declined 3 of 6 unanswerable requests without a false rejection. On original v1 it wrongly declined 4 of 40 answerable questions in each split. Review the abstention policy before treating a negative response as proof of absence.
+**Keep the ranked evidence and warn when confidence is low.** On v1 heldout the branch ranked a correct page in the top five for 40/40 questions. The dev-selected gate still rejected 3 of those questions. We used the agreed fallback. It preserves all nonempty rankings and gives up automatic rejection of unanswerable questions on this battery.
 
 ## What changed
 
@@ -11,49 +11,76 @@
 
 ## Main versus branch
 
-Main is detached `1353d9c`. Its retrieval always returns candidates. The same evaluator scored both systems at depth five. Page metrics average over answerables, counting rejected ones as misses. Hit requires any gold page and recall measures the fraction of required pages. Abstention precision, recall and F1 use all questions. A dash denotes an undefined denominator. Timing covers warm retrieval without generation.
+Main is detached `1353d9c` and always answers. The final branch is `3a099f3`. Ranking-only scores measure the raw hits. End-to-end retrieval counts an abstained answerable as a miss. Hit requires any gold page in the correct PDF, recall is the average fraction of gold pages found, and MRR stops at five. P / R / F1 refer to abstention. A dash means an undefined denominator. These scores precede writer support checks and generation.
 
-| System | Set | Split | Hit@1 | Hit@3 | Hit@5 | MRR@5 | Recall@5 | Abstention P / R / F1 | False abstain | Median / p95 ms |
-| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | --- | ---: | --- |
-| main | v1 | dev | 82.50% | 87.50% | 87.50% | 0.8500 | 87.50% | — / — / — | 0.00% | 67.84 / 90.71 |
-| branch | v1 | dev | 87.50% | 90.00% | 90.00% | 0.8875 | 90.00% | 0.0000 / — / 0.0000 | 10.00% | 119.31 / 847.12 |
-| main | v1 | heldout | 80.00% | 95.00% | 97.50% | 0.8758 | 97.50% | — / — / — | 0.00% | 67.19 / 84.11 |
-| branch | v1 | heldout | 85.00% | 90.00% | 90.00% | 0.8708 | 88.75% | 0.0000 / — / 0.0000 | 10.00% | 101.48 / 570.67 |
-| main | hard | dev | 74.19% | 93.55% | 96.77% | 0.8468 | 95.70% | — / 0.0000 / 0.0000 | 0.00% | 70.80 / 86.84 |
-| branch | hard | dev | 80.65% | 93.55% | 96.77% | 0.8790 | 96.77% | 1.0000 / 0.4286 / 0.6000 | 0.00% | 173.20 / 717.98 |
-| main | hard | heldout | 80.65% | 90.32% | 90.32% | 0.8548 | 87.63% | — / 0.0000 / 0.0000 | 0.00% | 74.02 / 116.62 |
-| branch | hard | heldout | 87.10% | 93.55% | 93.55% | 0.9032 | 93.55% | 1.0000 / 0.5000 / 0.6667 | 0.00% | 149.20 / 670.09 |
+| System | Set | Split | Ranking hit@1 / 3 / 5 (%) | Ranking MRR | End-to-end hit@1 / 3 / 5 (%) | End-to-end MRR | Recall@5 (%) | Abstention P / R / F1 | False abstains |
+|---|---|---|---:|---:|---:|---:|---:|---:|---:|
+| main | v1 | dev | 82.50 / 87.50 / 87.50 | 0.8500 | 82.50 / 87.50 / 87.50 | 0.8500 | 87.50 | — / — / — | 0/40 (0.00%) |
+| branch | v1 | dev | 95.00 / 100.00 / 100.00 | 0.9750 | 95.00 / 100.00 / 100.00 | 0.9750 | 100.00 | — / — / — | 0/40 (0.00%) |
+| main | v1 | heldout | 80.00 / 95.00 / 97.50 | 0.8758 | 80.00 / 95.00 / 97.50 | 0.8758 | 97.50 | — / — / — | 0/40 (0.00%) |
+| branch | v1 | heldout | 95.00 / 100.00 / 100.00 | 0.9708 | 95.00 / 100.00 / 100.00 | 0.9708 | 98.75 | — / — / — | 0/40 (0.00%) |
+| main | hard | dev | 74.19 / 93.55 / 96.77 | 0.8468 | 74.19 / 93.55 / 96.77 | 0.8468 | 95.70 | — / 0.0000 / 0.0000 | 0/31 (0.00%) |
+| branch | hard | dev | 80.65 / 93.55 / 96.77 | 0.8790 | 80.65 / 93.55 / 96.77 | 0.8790 | 96.77 | — / 0.0000 / 0.0000 | 0/31 (0.00%) |
+| main | hard | heldout | 80.65 / 90.32 / 90.32 | 0.8548 | 80.65 / 90.32 / 90.32 | 0.8548 | 87.63 | — / 0.0000 / 0.0000 | 0/31 (0.00%) |
+| branch | hard | heldout | 87.10 / 93.55 / 93.55 | 0.9032 | 87.10 / 93.55 / 93.55 | 0.9032 | 93.55 | — / 0.0000 / 0.0000 | 0/31 (0.00%) |
 
-[Per-type results and exact commands](../eval/RESULTS.md) include the image breakdown. On hard heldout both systems retrieved 6 of 8 visual pages by rank five. First-page hits rose from 50% to 62.50%. Retrieval uses captions and nearby text only. No visual embeddings or pixel-based answer scores are involved. Strict all-pages@5 on multi-hop rose from 71.43% to 100% on that split.
+**Heldout was retrieved once per system and set.** The ranking columns are measured. [Final branch decisions](../eval/results/warning-policy.json) were measured on dev and derived from those same saved rankings for heldout. Every list was nonempty. Hard had 7 dev and 6 heldout negatives. Neither main nor the warning policy refused any of them. Both systems found 6/8 hard heldout visual pages through captions or nearby text. Neither embeds pixels. Strict multi-hop all-pages@5 rose from 71.43% to 100% on hard heldout. See [per-type scores](../eval/RESULTS.md#hard-by-type).
 
-Only hard dev informed the new abstention rule. The old rule rejected two answerable figures and missed all seven negatives there. The new check tolerates lower overlap and looks for evidence of the requested property in direct questions. It caught three negatives without losing an answerable on hard dev. We froze retrieval at `39584f9` and ran hard heldout once. The v1 regressions appeared in subsequent reporting. The preceding v1 branch scored 95% heldout hit@1, 100% hit@3 and 0.9708 MRR ([historical rows](../eval/RESULTS.md#follow-up-retrieval)). No post-hoc tuning followed.
+### Why the veto was removed
+
+The prior rule took absent words such as “does” and “expanding” as evidence of a missing attribute. It discarded the whole ranking. The old evaluator then recorded a miss with no way to inspect the rejected ranks. With that veto disabled the earlier code produced identical ordered chunk IDs on all 78 dev queries. The four previously rejected v1 dev questions already had gold ranks 1, 1, 2 and 1. The evaluator now records the ranking and decision independently.
+
+The [dev sweep](../eval/RESULTS.md#dev-calibration) tested missing-term counts with a cosine safeguard. It minimized false abstentions over the union of both dev splits before maximizing abstention recall. A gap of 3 and cosine ceiling of 0.80 rejected 5/7 negatives and 0/71 answerables. We froze this gate at `84f8088` before the single heldout comparison. Its measured end-to-end results follow.
+
+| Set | Split | End-to-end hit@1 / 3 / 5 (%) | MRR | Recall@5 (%) | Abstention P / R / F1 | False abstains |
+|---|---|---:|---:|---:|---:|---:|
+| v1 | dev | 95.00 / 100.00 / 100.00 | 0.9750 | 100.00 | — / — / — | 0/40 (0.00%) |
+| v1 | heldout | 87.50 / 92.50 / 92.50 | 0.8958 | 91.25 | 0.0000 / — / 0.0000 | 3/40 (7.50%) |
+| hard | dev | 80.65 / 93.55 / 96.77 | 0.8790 | 96.77 | 1.0000 / 0.7143 / 0.8333 | 0/31 (0.00%) |
+| hard | heldout | 87.10 / 93.55 / 93.55 | 0.9032 | 93.55 | 1.0000 / 0.3333 / 0.5000 | 0/31 (0.00%) |
+
+The gate failed the v1 heldout requirement of at least 97.5% hit@5 and no false refusals. We applied the preselected fallback globally without searching heldout for a better cutoff. The terminal flags uncertainty in ask, draft and chat. A writer still needs supporting passages and citations.
+
+## CPU latency
+
+Median / p95 ms per query on the dev union, with warm models and fresh query caches. [Profiling commands and separate CLI timings](../eval/RESULTS.md#latency) include both branch versions.
+
+| Stage | Main | Previous branch | Frozen gate | Warning policy |
+|---|---:|---:|---:|---:|
+| Embed query | 81.937 / 186.643 | 69.304 / 113.493 | 70.843 / 187.889 | 66.628 / 100.957 |
+| Vector cache I/O | 2.010 / 3.337 | 2.191 / 3.496 | 2.092 / 3.427 | 2.278 / 4.081 |
+| Open reader or cursor | 15.643 / 21.926 | 13.728 / 16.082 | 0.040 / 0.048 | 0.039 / 0.054 |
+| Dense scan | 6.257 / 7.897 | 7.905 / 10.886 | 5.968 / 7.385 | 6.061 / 7.965 |
+| BM25 search | — | 0.512 / 0.728 | 0.517 / 0.825 | 0.562 / 0.955 |
+| Fetch BM25 rows | — | — | 3.410 / 4.028 | 3.509 / 4.354 |
+| Rank fusion | — | 0.316 / 0.943 | 0.185 / 0.219 | 0.187 / 0.217 |
+| Abstention check | — | 0.188 / 0.330 | 0.203 / 0.334 | 0.203 / 0.329 |
+| Other | 3.641 / 7.353 | 9.443 / 11.427 | 0.659 / 0.796 | 0.675 / 0.841 |
+| Total | 110.179 / 211.314 | 105.088 / 155.302 | 84.988 / 203.036 | 81.779 / 116.982 |
+
+The branch pays for BM25 and a second SQL fetch. Reusing the read-only DuckDB handle reduced the previous branch’s median open time from 13.728 to 0.039 ms. Replacement invalidates both the connection and lexical index. Embedding accounts for most elapsed time and varies widely across runs. The earlier v1 p95 spike did not reproduce in profiling. No constant speedup is assumed.
 
 ## Reproduce
 
-Linux CPU. `nproc` returned 8 and `free -h` showed 15 GiB. Python 3.12.16, torch 2.15.0, transformers 5.25.0, DuckDB 2.0.0 and PyMuPDF 1.28.2 from `.venv/bin/python -c "import sys,importlib.metadata as m;print(sys.version);print({d:m.version(d) for d in ('torch','transformers','duckdb','pymupdf')})"`. Use the verified NASA PDFs alone under `data/raw`. The [hard README](../eval/nasa_hard_v1.README.md) pins the files and split. Run the baseline once from a clean branch checkout with an unused worktree path. The branch measurements reused a fingerprint-verified snapshot. The rebuild below recreates it for a fresh checkout.
+Linux CPU with 8 logical CPUs and 15 GiB RAM. Python 3.12.16, torch 2.15.0, transformers 5.25.0, DuckDB 2.0.0 and PyMuPDF 1.28.2. Both indexes use the same three PDFs and cached CPU embedder. The detached main index has 459 chunks and the branch index has 646. We verified identical PDFs across both indexes and checked the branch input fingerprints. See [fresh setup and environment checks](../eval/RESULTS.md#reproduction).
 
 ```bash
-export RAG_EMBED_MODEL=google/embeddinggemma-2 HF_HUB_OFFLINE=1 PYTHONHASHSEED=42 OMP_NUM_THREADS=8 MKL_NUM_THREADS=8 HF_HUB_DISABLE_PROGRESS_BARS=1
-git worktree add --detach /tmp/forja-main-1353d9c 1353d9c
-mkdir -p /tmp/forja-main-1353d9c/data/raw
-cp data/raw/*.pdf /tmp/forja-main-1353d9c/data/raw/
-python_bin="$PWD/.venv/bin/python"
-(cd /tmp/forja-main-1353d9c && git status -sb && sha256sum data/raw/*.pdf && time "$python_bin" -m src.rag index --data data/raw)
-.venv/bin/python -m scripts.eval_main /tmp/forja-main-1353d9c
-# For a fresh clone, build the branch index before running the branch rows.
-time .venv/bin/python -m src.rag index --data data/raw
-.venv/bin/python -m src.rag eval --set eval/nasa_hard_v1.jsonl --split dev --label branch-hard-dev
-.venv/bin/python -m src.rag eval --set eval/nasa_hard_v1.jsonl --split heldout --label branch-hard-heldout
-.venv/bin/python -m src.rag eval --set eval/nasa_v1.jsonl --split dev --label branch-v1-dev
-.venv/bin/python -m src.rag eval --set eval/nasa_v1.jsonl --split heldout --label branch-v1-heldout
-.venv/bin/python -m src.rag eval --followups resolved --split all --label branch-followups
+source .venv/bin/activate
+export RAG_EMBED_MODEL=google/embeddinggemma-2 HF_HUB_OFFLINE=1 PYTHONHASHSEED=42 OMP_NUM_THREADS=8
+python -m scripts.eval_main /tmp/forja-main-1353d9c --split dev
+python -m src.rag eval --set eval/nasa_v1.jsonl --split dev --k 5
+python -m src.rag eval --set eval/nasa_hard_v1.jsonl --split dev --k 5
+# Only after freezing retrieval and the decision rule
+python -m scripts.eval_main /tmp/forja-main-1353d9c --split heldout
+python -m src.rag eval --set eval/nasa_v1.jsonl --split heldout --k 5
+python -m src.rag eval --set eval/nasa_hard_v1.jsonl --split heldout --k 5
 ```
 
-The [resolved follow-up report](../eval/results/branch-followups.json) gives 100% hit@3 on each split. These short dialogues use a predicted passage as a citation proxy. Actual process restarts were exercised separately.
+After the fallback we repeated only the branch dev commands and verified the resulting decisions and ranks. The [earlier follow-up run](../eval/results/branch-followups.json) recorded 100% hit@3 per split with `python -m src.rag eval --followups resolved --split all --label branch-followups`. Its citation proxy and the process-restart test exercise different parts of the session flow.
 
 ## Writer smoke
 
-From the environment above, `PYTHONUNBUFFERED=1 HF_HUB_DISABLE_PROGRESS_BARS=1 .venv/bin/python scripts/smoke_writer.py` ran the cached Qwen2.5-1.5B-Instruct server on loopback, exercised the real CLI and stopped it. These are original wall times in seconds. Search includes cold setup. Process time includes startup and exit.
+In the [earlier smoke environment](SMOKE.md#offline-linux-cpu), `PYTHONUNBUFFERED=1 HF_HUB_DISABLE_PROGRESS_BARS=1 .venv/bin/python scripts/smoke_writer.py` ran the cached Qwen2.5-1.5B-Instruct server on loopback, exercised the real CLI and stopped it. These are original wall times in seconds. Search includes cold setup. Process time includes startup and exit.
 
 | Prompt | Search + read | Generation | Writer round trip | Process |
 | --- | ---: | ---: | ---: | ---: |
@@ -68,8 +95,7 @@ Run `bash scripts/mac_smoke.sh` on Apple Silicon for an isolated rebuild, the sa
 
 ## Tests and remaining risks
 
-- `.venv/bin/python -m unittest tests.test_investigate tests.test_reader tests.test_rag_{agent,chat,chunks,cite,draft,eval,images,index,options,ranking,session,view}` passed 199 tests.
-- `.venv/bin/python -m unittest discover -s tests` ran 217 with the same 5 [notebook errors](../docs-review/DIAGNOSIS.md). Four require `sqlite_vec`, one requires `textual`. A worker separately logged a missing `mlx` import.
-- `.venv/bin/python -c "import sys,src.rag.investigate,src.rag.reader;print({'torch','sentence_transformers'} & sys.modules.keys())"` printed `set()`.
-- Hard dev and heldout can share PDF pages. False rejections on v1 and missed negatives on hard warrant a new independent validation sample before changing the policy again. Figure retrieval needs stronger links between text and pictures. A page hit or a valid citation cannot establish answer faithfulness.
-- Profile the slower p95 with paired dev trials. The isolated decision cost was small, but these sequential CPU runs cannot attribute the full difference. Verify the server's actual token budget and evaluate grounded answers on the target Mac.
+- `python -m unittest tests.test_investigate tests.test_reader tests.test_rag_{agent,chat,chunks,cite,draft,eval,images,index,options,ranking,session,view}` passed all 204 catalog tests.
+- `python -m unittest discover -s tests` ran 222 tests with the same 5 [notebook errors](DIAGNOSIS.md). Four require `sqlite_vec` and one requires `textual`. A worker separately logged a missing `mlx` import. `git diff --quiet main HEAD -- src/notebook` confirmed the notebook code is unchanged.
+- `python -c "import sys,src.rag.investigate,src.rag.reader;print({'torch','sentence_transformers'} & sys.modules.keys())"` printed `set()`.
+- Hard dev and heldout can share PDF pages. The current policy offers no automatic negative detection on a populated index. Validate any future semantic evidence check against new independent examples before enabling refusals. Evaluate grounded answers and visual understanding on the Mac separately.

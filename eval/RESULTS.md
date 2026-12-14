@@ -1,27 +1,126 @@
 # NASA retrieval results
 
-**Hard heldout improved, with a regression on the original battery.** The branch retrieved all cited pages for every hard heldout multi-hop item at depth five. It declined half the unanswerables and neither system found every figure. The same rule falsely rejected 4 of 40 answerable questions on each original split. The earlier v1 targets no longer hold. Retrieval was slower in these runs.
+**The v1 regression came from rejecting good rankings.** The frozen dev gate rejected 3 of 40 answerable v1 heldout questions. All 40 had a correct page in the first five results. The shipped policy keeps every nonempty ranking and warns on weak evidence. That recovers the hits and reduces abstention recall on hard to zero.
 
 ## Frozen comparison
 
-[Original v1](nasa_v1.jsonl) and [independent hard v1](nasa_hard_v1.jsonl). Linked JSON files contain aggregate metrics, including per-type and per-document results. Commands were run from the branch root with the [environment below](#reproduction). The one main command produces all main rows.
+[Original v1](nasa_v1.jsonl) and [independent hard v1](nasa_hard_v1.jsonl) are unchanged. Main is detached `1353d9c` and always answers. The same evaluator scored both systems. We ran dev first, froze the gate, then ran heldout once per system and dataset. [Commands and environment](#reproduction) apply to all rows.
 
-| System | Set | Split | Hit@1 | Hit@3 | Hit@5 | MRR@5 | Recall@5 | Abstention P / R / F1 | False abstain | Command |
-| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | --- | ---: | --- |
-| [main](results/main-v1-dev.json) | v1 | dev | 82.50% | 87.50% | 87.50% | 0.8500 | 87.50% | — / — / — | 0.00% | `.venv/bin/python -m scripts.eval_main /tmp/forja-main-1353d9c` |
-| [branch](results/branch-v1-dev.json) | v1 | dev | 87.50% | 90.00% | 90.00% | 0.8875 | 90.00% | 0.0000 / — / 0.0000 | 10.00% | `.venv/bin/python -m src.rag eval --set eval/nasa_v1.jsonl --split dev --label branch-v1-dev` |
-| [main](results/main-v1-heldout.json) | v1 | heldout | 80.00% | 95.00% | 97.50% | 0.8758 | 97.50% | — / — / — | 0.00% | `.venv/bin/python -m scripts.eval_main /tmp/forja-main-1353d9c` |
-| [branch](results/branch-v1-heldout.json) | v1 | heldout | 85.00% | 90.00% | 90.00% | 0.8708 | 88.75% | 0.0000 / — / 0.0000 | 10.00% | `.venv/bin/python -m src.rag eval --set eval/nasa_v1.jsonl --split heldout --label branch-v1-heldout` |
-| [main](results/main-hard-dev.json) | hard | dev | 74.19% | 93.55% | 96.77% | 0.8468 | 95.70% | — / 0.0000 / 0.0000 | 0.00% | `.venv/bin/python -m scripts.eval_main /tmp/forja-main-1353d9c` |
-| [branch](results/branch-hard-dev.json) | hard | dev | 80.65% | 93.55% | 96.77% | 0.8790 | 96.77% | 1.0000 / 0.4286 / 0.6000 | 0.00% | `.venv/bin/python -m src.rag eval --set eval/nasa_hard_v1.jsonl --split dev --label branch-hard-dev` |
-| [main](results/main-hard-heldout.json) | hard | heldout | 80.65% | 90.32% | 90.32% | 0.8548 | 87.63% | — / 0.0000 / 0.0000 | 0.00% | `.venv/bin/python -m scripts.eval_main /tmp/forja-main-1353d9c` |
-| [branch](results/branch-hard-heldout.json) | hard | heldout | 87.10% | 93.55% | 93.55% | 0.9032 | 93.55% | 1.0000 / 0.5000 / 0.6667 | 0.00% | `.venv/bin/python -m src.rag eval --set eval/nasa_hard_v1.jsonl --split heldout --label branch-hard-heldout` |
+### Ranking and final end-to-end retrieval
 
-Main **always answers** at retrieval time. It returns candidates for every query. Its abstention recall on hard is zero. No threshold was added. On hard dev and heldout there are 31 answerable questions per split plus 7 and 6 unanswerables respectively. The branch rejected 3 unanswerables on each split and no answerables. The original set has no unanswerable items.
+| System | Set | Split | Ranking hit@1 / 3 / 5 (%) | Ranking MRR | End-to-end hit@1 / 3 / 5 (%) | End-to-end MRR | Recall@5 (%) | Abstention P / R / F1 | False abstains |
+|---|---|---|---:|---:|---:|---:|---:|---:|---:|
+| main | v1 | dev | 82.50 / 87.50 / 87.50 | 0.8500 | 82.50 / 87.50 / 87.50 | 0.8500 | 87.50 | — / — / — | 0/40 (0.00%) |
+| branch | v1 | dev | 95.00 / 100.00 / 100.00 | 0.9750 | 95.00 / 100.00 / 100.00 | 0.9750 | 100.00 | — / — / — | 0/40 (0.00%) |
+| main | v1 | heldout | 80.00 / 95.00 / 97.50 | 0.8758 | 80.00 / 95.00 / 97.50 | 0.8758 | 97.50 | — / — / — | 0/40 (0.00%) |
+| branch | v1 | heldout | 95.00 / 100.00 / 100.00 | 0.9708 | 95.00 / 100.00 / 100.00 | 0.9708 | 98.75 | — / — / — | 0/40 (0.00%) |
+| main | hard | dev | 74.19 / 93.55 / 96.77 | 0.8468 | 74.19 / 93.55 / 96.77 | 0.8468 | 95.70 | — / 0.0000 / 0.0000 | 0/31 (0.00%) |
+| branch | hard | dev | 80.65 / 93.55 / 96.77 | 0.8790 | 80.65 / 93.55 / 96.77 | 0.8790 | 96.77 | — / 0.0000 / 0.0000 | 0/31 (0.00%) |
+| main | hard | heldout | 80.65 / 90.32 / 90.32 | 0.8548 | 80.65 / 90.32 / 90.32 | 0.8548 | 87.63 | — / 0.0000 / 0.0000 | 0/31 (0.00%) |
+| branch | hard | heldout | 87.10 / 93.55 / 93.55 | 0.9032 | 87.10 / 93.55 / 93.55 | 0.9032 | 93.55 | — / 0.0000 / 0.0000 | 0/31 (0.00%) |
 
-- Hit credits any gold page from the correct PDF in the first k chunks. MRR is truncated at five. Recall averages the fraction of distinct gold pages found for each question. All pages@5 requires every gold page. Repeated chunks consume ranks. Wrong abstentions score zero. Only answerable items enter these metrics.
-- Abstention precision is the share of rejections that were correct. Recall is the share of unanswerables rejected. F1 is twice the correct rejections divided by total rejections plus total unanswerables. False abstain is the share of answerables rejected. A dash or JSON null denotes a zero denominator.
-- Only question text enters standalone search. No reference answer, type, image flag, overlap, filename or gold page is provided. These scores precede agent expansion, support filtering and generation.
+**Provenance.** Ranking scores are measured. The [warning policy](results/warning-policy.json) in `3a099f3` was run directly on dev. Its heldout end-to-end scores are derived from the single frozen run. Every saved ranking was nonempty. Replacing refusals with warnings leaves every ranked page in place. There were 8 warnings on each v1 split and 5 and 6 on hard dev and heldout respectively. No heldout query was rerun or used to choose a new threshold. This fallback was specified in advance and exercised after the gate failed. It needs independent validation.
+
+- Ranking-only scores use the raw list on answerable questions. End-to-end retrieval gives a rejected answerable zero credit. Hit requires any gold page in the correct PDF. Recall averages the fraction of gold pages retrieved per question. All pages@5 requires every gold page. MRR uses the reciprocal rank of the first hit through rank five, with zero for a miss. A chunk spanning pages can cover multiple gold pages. Repeated chunks consume ranks.
+- Abstention precision is the fraction of refusals that were correct. Recall is the fraction of unanswerables refused. F1 is twice the correct refusals divided by total refusals plus total unanswerables. The false-abstain denominator is answerable questions. A dash or JSON null indicates an empty denominator. Hard has 7 dev and 6 heldout negatives. V1 has none.
+- Only the question enters search. The CLI retains raw chunk IDs, gold-page ranks and the decision even on rejection. JSON top-level page metrics within each group remain end-to-end for compatibility. `ranking_only` ignores the decision. These measurements stop before agent expansion, writer support checks and generation.
+
+### Frozen gate before the fallback
+
+These are the actual CLI end-to-end scores for the dev-selected gate at `84f8088` (source tree `e3439373`, checked with `git rev-parse d9f4d10:src/rag`). Its ranking-only scores are the branch rows above. The gate met the union-dev objective but failed the v1 heldout floor of 97.5% hit@5 and zero false abstentions. Trying another cutoff on that split would leak test information.
+
+| Set | Split | End-to-end hit@1 / 3 / 5 (%) | MRR | Recall@5 (%) | Abstention P / R / F1 | False abstains |
+|---|---|---:|---:|---:|---:|---:|
+| v1 | dev | 95.00 / 100.00 / 100.00 | 0.9750 | 100.00 | — / — / — | 0/40 (0.00%) |
+| v1 | heldout | 87.50 / 92.50 / 92.50 | 0.8958 | 91.25 | 0.0000 / — / 0.0000 | 3/40 (7.50%) |
+| hard | dev | 80.65 / 93.55 / 96.77 | 0.8790 | 96.77 | 1.0000 / 0.7143 / 0.8333 | 0/31 (0.00%) |
+| hard | heldout | 87.10 / 93.55 / 93.55 | 0.9032 | 93.55 | 1.0000 / 0.3333 / 0.5000 | 0/31 (0.00%) |
+
+[Main v1 dev](results/main-v1-dev.json) · [heldout](results/main-v1-heldout.json) · [Main hard dev](results/main-hard-dev.json) · [heldout](results/main-hard-heldout.json) · [Gate v1 dev](results/branch-v1-dev.json) · [heldout](results/branch-v1-heldout.json) · [Gate hard dev](results/branch-hard-dev.json) · [heldout](results/branch-hard-heldout.json). These summaries retain all fields except the local query arrays.
+
+## Why v1 regressed
+
+At `c2d26a2`, v1 heldout hit@5 dropped from 97.50% on main to 90.00% on the branch with 4 false abstentions. The direct-question rule treated a match on the subject plus two missing opening words as evidence that the requested fact was absent. Even a high cosine could not override it. The retriever returned an empty list and the evaluator inferred a refusal from that list. The original ranks disappeared. See `git show c2d26a2:eval/RESULTS.md`, `git show c2d26a2:src/rag/engine.py | nl -ba | sed -n '916,938p;970,975p'` and `git show c2d26a2:src/rag/evaluation.py | nl -ba | grep 'not hits'`.
+
+Replaying the old retriever with just its veto disabled reproduced the exact ordered chunk IDs for all 40 v1 and 38 hard dev questions. The four rejected v1 dev examples already ranked the gold page highly.
+
+| Dev ID | Missing terms after normalization | Gold rank |
+|---|---|---:|
+| earth-018 | solar, event | 1 |
+| earth-027 | does, expanding | 1 |
+| gal-003 | pair, used | 2 |
+| gal-014 | change, surrounding | 1 |
+
+For example, `python -m src.rag ask "What solar event set off the auroras associated with St. Patrick's Day?" -k 1` showed a low-confidence warning and the passage on page 90 describing a coronal mass ejection.
+
+### Dev calibration
+
+We combined both dev splits before choosing a threshold. Each cell shows false abstentions among 71 answerables / correct abstentions among 7 negatives. For simple what/which questions we tested the length of the initial run of missing content terms, allowing one matched subject term first. The candidate required at least three subject words in one passage. Reaching the cosine ceiling protected a strong semantic match from that veto. We retained the existing weak-evidence floor and exact identifier exception for the experiment.
+
+| Cosine ceiling | Gap 1 | Gap 2 | Gap 3 | Gap 4 | Gap 5 |
+|---|---:|---:|---:|---:|---:|
+| 0.75 | 1 / 0 | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 |
+| 0.80 | 3 / 5 | 1 / 5 | **0 / 5** | 0 / 2 | 0 / 0 |
+| 0.85 | 6 / 5 | 2 / 5 | 0 / 5 | 0 / 2 | 0 / 0 |
+| 1.00 | 6 / 5 | 2 / 5 | 0 / 5 | 0 / 2 | 0 / 0 |
+
+We minimized false refusals, then maximized negative recall, breaking ties in favor of protecting more semantic matches. The selected ceiling was 0.80 with a gap of 3. The heldout failure shows why word overlap can warn about uncertainty but cannot reliably establish absence. The final code dropped both tuned veto parameters.
+
+<details>
+<summary>Calibration and rank checks on dev only</summary>
+
+Use the [evaluation environment](#reproduction) and the candidate decision function from `06dc0ef` for the sweep. The optimized reader in `84f8088` preserved the rankings. The final warning policy has no veto parameters. For the replay, keep the full gate dev CLI reports under their original filenames in `eval/results`.
+
+```bash
+.venv/bin/python - <<'PY'
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from src.rag import engine
+from src.rag.evaluation import load_cases, page_ranks
+from src.rag.ranking import Decision
+cases = [c for name in ("nasa_v1", "nasa_hard_v1")
+         for c in load_cases(Path(f"eval/{name}.jsonl"), "dev")]
+with TemporaryDirectory() as tmp:
+    engine.INDEX_DIR = Path(tmp)
+    samples = [(c, engine.retrieve(c.question, k=5)) for c in cases]
+print("answerable / negatives", sum(bool(c.doc) for c in cases), sum(not c.doc for c in cases))
+for ceiling in (0.75, 0.80, 0.85, 1.0):
+    for gap in (1, 2, 3, 4, 5):
+        refused = [c for c,h in samples if engine.decide(c.question, h, min_gap=gap,
+                   strong_match=ceiling) == Decision.ABSTAIN]
+        print(ceiling, gap, sum(bool(c.doc) for c in refused), sum(not c.doc for c in refused))
+for c,h in samples:
+    if c.id in ("earth-018","earth-027","gal-003","gal-014"):
+        print(c.id, page_ranks(c,h), engine.decide(c.question,h), bool(engine.supporting_hits(c.question,h)))
+PY
+before=$(mktemp -d)
+git archive c2d26a2 src | tar -x -C "$before"
+ln -s "$PWD/rag_index" "$before/rag_index"
+PYTHONPATH="$before" python -P - <<'PY'
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+import json
+from src.rag import engine
+from src.rag.evaluation import load_cases
+with TemporaryDirectory() as tmp:
+    engine.INDEX_DIR = Path(tmp)
+    original = engine.should_abstain
+    for dataset in ('nasa_v1', 'nasa_hard_v1'):
+        report = json.loads(Path(f'eval/results/{dataset}-dev-k5.json').read_text())
+        cases = load_cases(Path(f'eval/{dataset}.jsonl'), 'dev')
+        with patch.object(engine, 'should_abstain', return_value=False) as gate:
+            for case, row in zip(cases, report['queries'], strict=True):
+                gate.reset_mock()
+                hits = engine.retrieve(case.question, k=5)
+                assert case.id == row['id'] and [h.chunk_id for h in hits] == row['chunk_ids']
+                if case.doc and gate.called and original(*gate.call_args.args):
+                    print(case.id, row['gold_page_ranks'], row['decision'])
+        print(dataset, len(cases), "identical rankings")
+PY
+```
+
+</details>
 
 ## Hard by type
 
@@ -53,68 +152,121 @@ Verified that `needs_image=true` selects exactly the figure rows. Both systems s
 | figure | heldout | main | 8 | 50.00% | 75.00% | 75.00% | 0.6250 | 75.00% | 75.00% |
 | figure | heldout | branch | 8 | 62.50% | 75.00% | 75.00% | 0.6875 | 75.00% | 75.00% |
 
-## Selection and timing
+## Latency
 
-The [old decision on hard dev](results/hard-initial-dev.json) rejected both answerable figure questions it flagged, and no negatives. It scored 77.42% hit@1, 90.32% hit@3, 93.55% hit@5 and 0.8468 MRR. Command at `0142068` was `.venv/bin/python -m src.rag eval --set eval/nasa_hard_v1.jsonl --split dev --label hard-initial-dev`.
+Median / nearest-rank p95 in milliseconds. The [profiler](../scripts/profile_retrieval.py) used all 78 dev questions in file order. Each system ran separately after an unrelated warm-up. We used a fresh query cache per dataset and no concurrent benchmark, writer or indexing job. `vmstat 1 3` sampled host activity before each run. The warm-up excludes model loading and BM25 construction. Cache time excludes embedding. Percentiles of individual stages do not add up to total percentiles.
 
-The negatives matched topics strongly, so increasing the global threshold would lose more figures. Using hard dev only, we lowered the minimum weighted cosine and term-coverage score from 0.60 to 0.55 and added a missing-property check for direct English what/which questions. The check declines a query when both leading content terms are missing from the first three results but a passage matches at least three later terms. It skips requests containing ‘and’ or multiple question marks. Exact identifier matches bypass abstention. See `git show 39584f9 -- src/rag/engine.py`. This improved hard dev F1 from 0 to 0.6000. Retrieval froze at `39584f9` before the branch hard heldout run. The original v1 measurements followed, with no retuning. The heuristic is sensitive to paraphrases and question format.
+| Stage | Main | Previous branch | Frozen gate | Warning policy |
+|---|---:|---:|---:|---:|
+| Embed query | 81.937 / 186.643 | 69.304 / 113.493 | 70.843 / 187.889 | 66.628 / 100.957 |
+| Vector cache I/O | 2.010 / 3.337 | 2.191 / 3.496 | 2.092 / 3.427 | 2.278 / 4.081 |
+| Open reader or cursor | 15.643 / 21.926 | 13.728 / 16.082 | 0.040 / 0.048 | 0.039 / 0.054 |
+| Dense scan | 6.257 / 7.897 | 7.905 / 10.886 | 5.968 / 7.385 | 6.061 / 7.965 |
+| BM25 search | — | 0.512 / 0.728 | 0.517 / 0.825 | 0.562 / 0.955 |
+| Fetch BM25 rows | — | — | 3.410 / 4.028 | 3.509 / 4.354 |
+| Rank fusion | — | 0.316 / 0.943 | 0.185 / 0.219 | 0.187 / 0.217 |
+| Abstention check | — | 0.188 / 0.330 | 0.203 / 0.334 | 0.203 / 0.329 |
+| Other | 3.641 / 7.353 | 9.443 / 11.427 | 0.659 / 0.796 | 0.675 / 0.841 |
+| Total | 110.179 / 211.314 | 105.088 / 155.302 | 84.988 / 203.036 | 81.779 / 116.982 |
 
-Each run starts with an untimed warm-up and a fresh temporary query cache. Times include query embedding, cache I/O and retrieval. p95 is nearest rank. Single runs on a shared CPU do not isolate causes of the latency change.
+The previous branch (`c2d26a2`) reopened the database for every query. A process-local read-only handle now serves short-lived cursors. Changing the file identity invalidates the handle and BM25 together. The replacement test in `tests/test_rag_index.py` reads both versions of a real database. Windows still releases the handle after each read to permit replacement.
 
-| Set | Split | Main median / p95 ms | Branch median / p95 ms |
-|---|---|---:|---:|
-| v1 | dev | 67.84 / 90.71 | 119.31 / 847.12 |
-| v1 | heldout | 67.19 / 84.11 | 101.48 / 570.67 |
-| hard | dev | 70.80 / 86.84 | 173.20 / 717.98 |
-| hard | heldout | 74.02 / 116.62 | 149.20 / 670.09 |
+BM25 adds a postings lookup and a second SQL fetch to load lexical matches with cosine scores. The previous branch folded that fetch into “Other”, along with metadata, exact matches, name handling and closing the connection. Main has no BM25, fusion or abstention stage. The measured opening cost fell from 13.728 to 0.039 ms at the median. Embedding dominates the tail. The final and frozen profiles have the same embedding code but markedly different embedding p95s. The earlier 570.67 ms v1 heldout p95 (`git show c2d26a2:eval/RESULTS.md`) did not reproduce in the dev profile. Host variation limits causal claims about total time.
 
-The isolated decision itself took 0.1455 ms per list on hard dev. The command below measures just the predicate on precomputed lists, excluding retrieval.
+### CLI latency by split
 
-<details>
-<summary>Decision timing command</summary>
+| Set | Split | Main | Frozen gate | Warning policy |
+|---|---|---:|---:|---:|
+| v1 | dev | 80.46 / 98.71 | 71.39 / 100.71 | 79.09 / 166.49 |
+| v1 | heldout | 86.58 / 145.89 | 93.55 / 143.94 | — |
+| hard | dev | 96.48 / 202.74 | 71.50 / 158.14 | 73.52 / 110.50 |
+| hard | heldout | 118.14 / 491.08 | 86.34 / 158.54 | — |
+
+These are actual CLI wall times per query from the [evaluation commands](#reproduction), separate from the profiled dev loop. The warning policy has no new heldout timing. The frozen branch was slower at the v1 heldout median and faster on hard heldout. One sequential sample per split cannot establish a general speedup.
 
 ```bash
-.venv/bin/python - <<'PY'
-import tempfile, timeit, statistics
-from pathlib import Path
-from unittest.mock import patch
-from src.rag import engine
-from src.rag.evaluation import load_cases
-with tempfile.TemporaryDirectory() as tmp, patch.object(engine, "INDEX_DIR", Path(tmp)), patch.object(engine, "should_abstain", return_value=False):
-    samples = [(c.question, engine.retrieve(c.question,k=5)) for c in load_cases(Path("eval/nasa_hard_v1.jsonl"), "dev")]
-times = timeit.repeat(lambda: [engine.should_abstain(q,h) for q,h in samples], number=10, repeat=5)
-print("median ms per candidate list", 1000*statistics.median(times)/(10*len(samples)))
-PY
+set -eo pipefail
+before=$(mktemp -d)
+git archive c2d26a2 src | tar -x -C "$before"
+ln -s "$PWD/rag_index" "$before/rag_index"
+vmstat 1 3
+PYTHONPATH=/tmp/forja-main-1353d9c python scripts/profile_retrieval.py
+vmstat 1 3
+PYTHONPATH="$before" python scripts/profile_retrieval.py
+# Run from the branch for the frozen gate and again after replacing vetoes with warnings.
+vmstat 1 3
+PYTHONPATH=. python scripts/profile_retrieval.py
 ```
-</details>
 
 ## Reproduction
 
-Linux CPU. `nproc` returned 8 and `free -h` showed 15 GiB. Python 3.12.16, torch 2.15.0, transformers 5.25.0, DuckDB 2.0.0 and PyMuPDF 1.28.2 from `.venv/bin/python -c "import sys,importlib.metadata as m;print(sys.version);print({d:m.version(d) for d in ('torch','transformers','duckdb','pymupdf')})"`.
-
-Start with `data/raw` containing only the three PDFs in the [hard set README](nasa_hard_v1.README.md). The supplied verifier passed for 75 items and 79 page references. The hard set splits by item and pages can be shared. V1 keeps gold pages disjoint and uses seed 42, checked by `.venv/bin/python -m unittest tests.test_rag_eval`. Keep labels fixed and use new filenames for additions.
+Linux CPU with 8 logical CPUs and 15 GiB RAM. Python 3.12.16, torch 2.15.0, transformers 5.25.0, DuckDB 2.0.0 and PyMuPDF 1.28.2. Both indexes use the same three PDFs and cached CPU embedder. The detached main index has 459 chunks and the branch index has 646. Commands ran from the branch root. Compare the hashes against the [hard set README](nasa_hard_v1.README.md). Hard splits by question and can share pages. V1 is page-disjoint and seeded, checked with `python -m unittest tests.test_rag_eval`.
 
 ```bash
-sed -n 's/^`\([0-9a-f]\{64\}\)`$/\1  eval\/nasa_hard_v1.jsonl/p' eval/nasa_hard_v1.README.md | sha256sum -c -
-cmp /workspace/forja-codex/hard/README.md eval/nasa_hard_v1.README.md
-sha256sum eval/nasa_hard_v1.jsonl data/raw/*.pdf
-(cd /workspace/forja-codex/hard && sed -n '/^import json, random$/,/^verify(Path/p' README.md | /workspace/local-catalogue/.venv/bin/python -B)
-export RAG_EMBED_MODEL=google/embeddinggemma-2 HF_HUB_OFFLINE=1 PYTHONHASHSEED=42 OMP_NUM_THREADS=8 MKL_NUM_THREADS=8 HF_HUB_DISABLE_PROGRESS_BARS=1
+source .venv/bin/activate
+export RAG_EMBED_MODEL=google/embeddinggemma-2 HF_HUB_OFFLINE=1 PYTHONHASHSEED=42 OMP_NUM_THREADS=8
+python -m scripts.eval_main /tmp/forja-main-1353d9c --split dev
+python -m src.rag eval --set eval/nasa_v1.jsonl --split dev --k 5
+python -m src.rag eval --set eval/nasa_hard_v1.jsonl --split dev --k 5
+# Only after freezing retrieval and the decision rule
+python -m scripts.eval_main /tmp/forja-main-1353d9c --split heldout
+python -m src.rag eval --set eval/nasa_v1.jsonl --split heldout --k 5
+python -m src.rag eval --set eval/nasa_hard_v1.jsonl --split heldout --k 5
+```
+
+The [baseline driver](../scripts/eval_main.py) verifies the worktree revision and clean retrieval files, imports main's engine and adds a manifest reader and an always-answer decision for the branch evaluator. Each invocation scores both sets for the selected split. We repeated only the two branch **dev** commands for `3a099f3`. The following checks used the existing indexes.
+
+```bash
+nproc
+free -h
+python -c "import sys,importlib.metadata as m;print(sys.version);print({d:m.version(d) for d in ('torch','transformers','duckdb','pymupdf')})"
+sha256sum eval/nasa_{v1,hard_v1}.jsonl data/raw/*.pdf /tmp/forja-main-1353d9c/data/raw/*.pdf
+python - <<'PY'
+from pathlib import Path
+from src.rag import engine
+m = engine.read_manifest()
+assert m["inputs"] == engine.input_fingerprints(Path("data/raw").resolve())
+assert engine.stored_chunk_count() == m["chunk_count"]
+PY
+```
+
+For a new checkout only, prepare the indexes before evaluation using the exports above. The branch index command replaces the local catalog.
+
+```bash
 git worktree add --detach /tmp/forja-main-1353d9c 1353d9c
 mkdir -p /tmp/forja-main-1353d9c/data/raw
 cp data/raw/*.pdf /tmp/forja-main-1353d9c/data/raw/
 python_bin="$PWD/.venv/bin/python"
-(cd /tmp/forja-main-1353d9c && git status -sb && sha256sum data/raw/*.pdf && time "$python_bin" -m src.rag index --data data/raw)
-.venv/bin/python -m scripts.eval_main /tmp/forja-main-1353d9c
-# For a fresh clone, build the branch index before running the branch rows.
-time .venv/bin/python -m src.rag index --data data/raw
+(cd /tmp/forja-main-1353d9c && "$python_bin" -m src.rag index --data data/raw)
+python -m src.rag index --data data/raw
 ```
 
-The verification block uses the supplied source directory on this box. Elsewhere run the verifier in the hard README alongside the PDFs. The detached index took 1m38.371s for 459 chunks. [The baseline driver](../scripts/eval_main.py) checks Git, imports the worktree engine, adapts only its JSON manifest reader and calls the branch evaluator. The measured branch reused its 646-chunk snapshot. `engine.index_catalog(rebuild=False, data_dir=Path("data/raw"))` validated the current hashes and stored count. Run the branch rows above after indexing. Do not evaluate heldout during development.
+<details>
+<summary>Audit the deterministic fallback from saved output without another retrieval</summary>
 
-The evaluator writes full reports locally. For review, remove the `queries` array from each report. The committed summaries retain all remaining fields. Per-query IDs depend on chunking and are diagnostic only.
+We kept full reports locally in `rag_index/calibration-full`, naming them like their summaries. For example, `nasa_v1-heldout-k5.json` became `branch-v1-heldout.json`. The post-fallback dev CLI outputs also matched each original chunk ID and each expected decision. An answered query stays answered, a warning stays a warning and a nonempty refusal becomes a warning.
+
+```bash
+.venv/bin/python - <<'PY'
+from pathlib import Path
+import json
+for path in sorted(Path("rag_index/calibration-full").glob("branch-*.json")):
+    report = json.loads(path.read_text())
+    frozen = report["overall"]
+    policy = json.loads(Path("eval/results/warning-policy.json").read_text())[path.stem]
+    assert all(q["chunk_ids"] for q in report["queries"])
+    assert all(policy[k] == v for k,v in frozen["ranking_only"].items())
+    assert policy["n_low_confidence"] == frozen["n_low_confidence"] + frozen["n_abstained"]
+    assert policy["n_abstained"] == policy["false_abstain_rate"] == 0
+    print(path.stem, frozen["n"], policy["n_low_confidence"], policy["hit@5"])
+PY
+```
+
+</details>
 
 ## Follow-up retrieval
+
+These historical runs predate the warning policy. They were not repeated during calibration.
 
 [Dialogues](nasa_followups_v1.jsonl) keep each conversation together, with a fixed seeded split by document. The first turn seeds history and a top prediction stands in for its citation. Each split has 8 scored follow-ups. The small set mostly tests same-page references. The [real writer smoke](../docs-review/SMOKE.md) separately covers persistence.
 
@@ -122,7 +274,7 @@ The evaluator writes full reports locally. For review, remove the `queries` arra
 | --- | ---: | ---: | --- |
 | Raw | 37.50% | 37.50% | `.venv/bin/python -m src.rag eval --followups raw --split dev --label followups-raw-dev` |
 | Legacy | 75.00% | 62.50% | `.venv/bin/python -m src.rag eval --followups legacy --split dev --label followups-legacy-dev` |
-| [Final resolved](results/branch-followups.json) | 100.00% | 100.00% | `.venv/bin/python -m src.rag eval --followups resolved --split all --label branch-followups` |
+| [Previously resolved](results/branch-followups.json) | 100.00% | 100.00% | `.venv/bin/python -m src.rag eval --followups resolved --split all --label branch-followups` |
 
 Raw and legacy were measured at `7f800b8` with both occurrences of `dev` replaced by `heldout` for the second split.
 
