@@ -186,20 +186,22 @@ def _writer_failure(exc: Exception) -> str:
     return f"The model did not answer ({type(exc).__name__}: {reason})."
 
 
-def _chat(name: str | None, limits: Options) -> int:
+def _chat(name: str | None, limits: Options, *, search_only: bool = False) -> int:
     path = Path(__file__).resolve().parents[2] / "rag_index/sessions.sqlite3"
     try:
+        if search_only:
+            return _interactive_chat(name, limits, search_only=True)
         with active_chat(path):
             return _interactive_chat(name, limits)
     except (RuntimeError, ValueError, OSError) as exc:
         raise SystemExit(str(exc)) from None
 
 
-def _interactive_chat(name: str | None, limits: Options) -> int:
+def _interactive_chat(name: str | None, limits: Options, *, search_only: bool = False) -> int:
     import importlib.util
     import sys
 
-    from src.rag.chat import format_sources, run_chat
+    from src.rag.chat import Turn, format_sources, run_chat
     from src.rag.theme import set_enabled, terminal_color
 
     if importlib.util.find_spec("transformers") is None:
@@ -244,16 +246,19 @@ def _interactive_chat(name: str | None, limits: Options) -> int:
     color = terminal_color()
     set_enabled(color)
     try:
+        def search(line: str):
+            return Turn(_ask_text(line, limits.k, root, color), [])
+
+        if search_only:
+            return run_chat(lines(), write, ask=search, search=search, sources=sources, reindex=reindex)
         recall = Session(root / "rag_index/sessions.sqlite3", name, limits.history_chars)
-    except ValueError as exc:
-        raise SystemExit(str(exc)) from None
-    write(f"Session · {recall.name}\n")
-    try:
+        write(f"Session · {recall.name}\n")
         return run_chat(
             lines(),
             write,
             ask=lambda line: _chat_turn(line, color=color, root=root, recall=recall, limits=limits,
                                         emit=lambda step: write(f"  {step.stage} · {step.detail}\n")),
+            search=search,
             sources=sources,
             reindex=reindex,
             opener=_open_target,
@@ -265,6 +270,13 @@ def _interactive_chat(name: str | None, limits: Options) -> int:
         )
     finally:
         set_enabled(False)
+
+
+def _ask_text(question: str, k: int, root: Path, color: bool) -> str:
+    from src.rag.engine import answer_question
+    from src.rag.view import render_ask
+
+    return render_ask(question, answer_question(question, k=k), color=color, root=root)
 
 
 def _chat_turn(line: str, *, color: bool = False, root: Path | None = None, recall=None,
@@ -564,6 +576,7 @@ def main() -> None:
     chat_parser.add_argument("--guide", action="store_true", help="print the how-to and exit")
 
     chat_parser.add_argument("--session", help="resume a named local conversation")
+    chat_parser.add_argument("--search-only", action="store_true", help="keep retrieval warm without a writer")
     maintenance = chat_parser.add_mutually_exclusive_group()
     maintenance.add_argument("--backup-to", type=Path)
     maintenance.add_argument("--restore-from", type=Path)
@@ -613,16 +626,13 @@ def main() -> None:
         print(f"chunk_count={manifest['chunk_count']}")
         return
     if args.cmd == "ask":
-        from src.rag.engine import answer_question
         from src.rag.theme import terminal_color
-        from src.rag.view import render_ask
 
+        root = Path(__file__).resolve().parents[2]
         try:
-            answer = answer_question(args.question, k=args.k)
+            print(_ask_text(args.question, limits.k, root, terminal_color()))
         except (RuntimeError, OSError, ValueError) as exc:
             raise SystemExit(str(exc)) from None
-        root = Path(__file__).resolve().parents[2]
-        print(render_ask(args.question, answer, color=terminal_color(), root=root))
         return
     if args.cmd == "draft":
         from src.rag.draft import (
@@ -714,7 +724,7 @@ def main() -> None:
 
             print(HOWTO, end="")
             return
-        raise SystemExit(_chat(args.session, limits))
+        raise SystemExit(_chat(args.session, limits, search_only=args.search_only))
     if args.cmd == "eval":
         from src.rag.evaluation import run_eval
 

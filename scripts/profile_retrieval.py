@@ -1,7 +1,10 @@
 """Dev-only wall time breakdown. PYTHONPATH selects the checkout under test."""
+import argparse
 import json
 import math
 import statistics
+import subprocess
+import sys
 import tempfile
 import time
 from collections import defaultdict
@@ -10,7 +13,82 @@ from pathlib import Path
 from src.rag import engine
 
 
+_STARTUP_WORKER = """
+import json, sys, time
+from pathlib import Path
+from src.rag import engine
+from src.rag.session import split_query
+
+engine.INDEX_DIR = Path(sys.argv[1])
+load = engine.get_model
+initializations = []
+def measured(identity=None):
+    previous = engine._MODEL
+    start = time.perf_counter()
+    result = load(identity)
+    if previous is not engine._MODEL:
+        initializations.append(time.perf_counter() - start)
+    return result
+engine.get_model = measured
+for question in json.loads(sys.argv[2]):
+    start = time.perf_counter()
+    hits, _ = engine.lookup(split_query(question).search_text, k=5)
+    print(json.dumps({
+        "ids": [hit.chunk_id for hit in hits],
+        "seconds": time.perf_counter() - start,
+        "model_load_seconds": initializations,
+        "torch_imported": "torch" in sys.modules,
+    }), flush=True)
+"""
+
+
+def startup():
+    rows = (json.loads(line) for line in Path("eval/nasa_v1.jsonl").read_text().splitlines())
+    questions = list(dict.fromkeys(row["question"] for row in rows if row["split"] == "dev"))[:10]
+
+    def run(path, prompts):
+        command = [sys.executable, "-c", _STARTUP_WORKER, str(path), json.dumps(prompts)]
+        start = time.perf_counter()
+        with subprocess.Popen(command, stdout=subprocess.PIPE, text=True) as child:
+            first_line = child.stdout.readline()
+            first = time.perf_counter() - start
+            report = [json.loads(first_line), *(json.loads(line) for line in child.stdout)]
+            if child.wait():
+                raise RuntimeError("Startup profiling subprocess failed.")
+        return report, first, time.perf_counter() - start
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        cold = [run(root / str(i), [question]) for i, question in enumerate(questions)]
+        cached, cached_first, cached_total = run(root / "0", questions[:1])
+        warm, warm_first, warm_total = run(root / "warm", questions)
+    assert [rows[0]["ids"] for rows, *_ in cold] == [row["ids"] for row in warm]
+    assert cached[0]["ids"] == warm[0]["ids"] and not cached[0]["torch_imported"]
+    assert len(warm[-1]["model_load_seconds"]) == 1
+    assert all(len(rows[0]["model_load_seconds"]) == 1 for rows, *_ in cold)
+    warm_ms = sorted(row["seconds"] * 1000 for row in warm[1:])
+    print(json.dumps({
+        "queries": len(questions),
+        "uncached_first_result_s": cold[0][1],
+        "uncached_first_process_s": cold[0][2],
+        "fresh_process_median_s": statistics.median(total for _, _, total in cold),
+        "disk_hit_first_result_s": cached_first,
+        "disk_hit_process_s": cached_total,
+        "warm_first_result_s": warm_first,
+        "warm_first_model_load_s": warm[-1]["model_load_seconds"][0],
+        "warm_total_s": warm_total,
+        "warm_amortized_s": warm_total / len(warm),
+        "warm_median_ms": statistics.median(warm_ms),
+        "warm_p95_ms": warm_ms[math.ceil(len(warm_ms) * .95) - 1],
+    }, indent=2))
+
+
+
 def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--startup", action="store_true")
+    if parser.parse_args().startup:
+        return startup()
     print(engine.__file__)
     times = defaultdict(float)
 

@@ -389,6 +389,25 @@ engine.index_catalog(data_dir=root / "corpus")
         self.assertNotEqual(first["snapshot_id"], second["snapshot_id"])
         self.assertEqual(engine.read_manifest(), second)
 
+    def test_persistent_vector_hit_does_not_import_torch(self):
+        self.enterContext(patch.object(engine, "INDEX_DIR", self.root))
+        self.addCleanup(engine._close_snapshot)
+        index_catalog(data_dir=self.data)
+        retrieve("one")
+        code = """
+import sys
+from pathlib import Path
+from src.rag import engine
+root = Path(sys.argv[1])
+engine.DB_PATH = root / "db.duckdb"
+engine.INDEX_DIR = root
+print(engine.retrieve("one")[0].chunk_id)
+assert "torch" not in sys.modules
+"""
+        child = subprocess.run([sys.executable, "-c", code, str(self.root)],
+                               check=True, capture_output=True, text=True, timeout=10)
+        self.assertEqual(child.stdout.strip(), retrieve("one")[0].chunk_id)
+
     def test_same_model_name_different_revision_cannot_mix_vectors(self):
         prior = index_catalog(data_dir=self.data)
         self.weights.write_text("changed model bytes")

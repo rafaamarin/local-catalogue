@@ -27,6 +27,31 @@ def _trace(label: str) -> Trace:
     return Trace(text=f"full {label}", source=f"{label}.pdf", locator="p. 1")
 
 
+class WarmSearchTest(unittest.TestCase):
+    def test_search_only_loads_once_for_distinct_questions(self):
+        from src.rag.__main__ import _interactive_chat
+        from src.rag.engine import Answer, Hit
+        from src.rag.options import Options
+        from pathlib import Path
+        from io import StringIO
+
+        with (patch.object(Path, "exists", return_value=True),
+              patch("src.rag.engine.read_manifest", return_value={}),
+              patch("src.rag.engine.require_current_index"),
+              patch("src.rag.engine.answer_question", return_value=Answer(
+                  "Matched evidence", [Hit("a", "source.txt", "text", "lines:1-1",
+                                           "Matched evidence", .8)], True, "en")) as search,
+              patch("src.rag.__main__.Session") as session,
+              patch("src.rag.__main__.completion_model") as writer,
+              patch("sys.stdin", StringIO("first\n/ask second\n/quit\n")),
+              patch("sys.stdout", new_callable=StringIO) as stdout):
+            _interactive_chat(None, Options(), search_only=True)
+        self.assertEqual([call.args[0] for call in search.call_args_list], ["first", "second"])
+        self.assertIn("Matched evidence", stdout.getvalue())
+        writer.assert_not_called()
+        session.assert_not_called()
+
+
 class ChatLoopTest(unittest.TestCase):
     def test_quit_stops_before_the_next_line(self) -> None:
         seen: list[str] = []

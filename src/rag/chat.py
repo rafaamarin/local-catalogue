@@ -17,6 +17,7 @@ from src.rag.theme import links_enabled, paint
 HELP = (
     "Ask in your own words. Follow-ups can use earlier questions and sources.\n"
     "A findings filter is: outcome=open group=A statistic=percent timepoint=6-month\n"
+    "/ask QUESTION  search without the writer\n"
     "/sources   list indexed files\n"
     "/open N    open trace N and print the cited passage\n"
     "/thread    show the current prompt window\n"
@@ -99,7 +100,7 @@ def explanation_text(body: str, *, failed: bool = False) -> str:
 
 
 def run_chat(inputs, write, *, ask, sources, reindex, opener=None, thread=None, sessions=None, new=None,
-             initial_traces=(), revalidate=None) -> int:
+             initial_traces=(), revalidate=None, search=None) -> int:
     """Read lines until /quit or the iterator ends. Return 0."""
     write(_banner())
     traces = list(initial_traces)
@@ -133,6 +134,11 @@ def run_chat(inputs, write, *, ask, sources, reindex, opener=None, thread=None, 
             elif line == "/thread":
                 text = thread() if thread is not None else "This session has no turns yet."
                 write(_ended(text))
+            elif line.startswith("/ask ") and search:
+                try:
+                    write(_ended(search(line[5:].strip()).text))
+                except (OSError, RuntimeError, ValueError) as exc:
+                    write(f"{exc}\n")
             elif line.startswith("/"):
                 traces = _command(line, traces, write, opener, revalidate)
             else:
