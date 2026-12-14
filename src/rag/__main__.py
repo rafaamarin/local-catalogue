@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 from dataclasses import replace
 from collections.abc import Sequence
 from typing import TYPE_CHECKING
@@ -13,7 +14,7 @@ import httpx
 
 from src.rag.draft import Completion, Earlier, Reply, SourceRef, thread_text
 from src.rag.options import Options, add_options, options
-from src.rag.session import Request, Session, active_chat, maintain, resolve, source_hint, split_query
+from src.rag.session import Request, Session, active_chat, maintain, source_hint, split_query, subject_for
 
 if TYPE_CHECKING:
     from src.rag.images import PageImage
@@ -375,7 +376,8 @@ def _catalog_turn(
         with catalog_read() as catalog:
             prior = _verified_prior(recall.turns if recall else [], root)
             search = split_query(question).search_text
-            query = resolve(search, prior)
+            subject = subject_for(search, prior)
+            query = f"{search} {subject}" if subject else search
             emit = emit or (lambda step: None)
             evidence = gather(search, limits, emit, query)
             if not evidence.anchors:
@@ -398,13 +400,13 @@ def _catalog_turn(
                 while images:
                     try:
                         budget = replace(limits, context_tokens=limits.context_tokens - len(images) * IMAGE_ALLOWANCE)
-                        prompt = fit_prompt(question, evidence.readings, root, prior, budget)
+                        prompt = fit_prompt(question, evidence.readings, root, prior, budget, subject=subject)
                         break
                     except ValueError:
                         images.pop()
             if not images:
                 budget = limits
-                prompt = fit_prompt(question, evidence.readings, root, prior, limits)
+                prompt = fit_prompt(question, evidence.readings, root, prior, limits, subject=subject)
             images = [image for image in images if image.citation <= len(prompt.readings)]
             readings = prompt.readings
             packed = evidence.anchors[:len(readings)]
@@ -443,6 +445,13 @@ def _catalog_turn(
                 notices = ("Writer rejected image input. Retried with text only.",)
                 raw = complete_chat(READING, prompt.user, limits=limits)
             reply = guard_cited(plain(raw.text), readings, language)
+            if subject and prior and reply.kind in ("cited", "uncited", "mixed"):
+                def normalize(text):
+                    return " ".join(re.sub(r"\[\d+\]", "", text).strip(" .").casefold().split())
+                last = next((turn for turn in reversed(prior)
+                             if turn.kind not in ("error", "insufficient", "finding")), None)
+                if last and normalize(raw.text) == normalize(last.answer):
+                    reply = Reply("excerpt", INSUFFICIENT[language])
             if reply.kind == "excerpt":
                 quote = short_quote(readings[0].text, search)
                 label = "Pasaje más cercano" if language == "es" else "Closest excerpt"

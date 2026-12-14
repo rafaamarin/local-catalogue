@@ -640,7 +640,7 @@ class MemoryTest(unittest.TestCase):
         vague = Hit("c1", "a.pdf", "pdf", "p. 1", "unrelated catalog words", 0.1)
         with patch("src.rag.engine.retrieve", return_value=[vague]) as retrieve:
             _chat_turn("and at 24 months?", recall=recall)
-        self.assertEqual(retrieve.call_args.args[0], f"{previous} and at 24 months?")
+        self.assertEqual(retrieve.call_args.args[0], "and at 24 months? figure was reported in the sample note")
         self.assertEqual(retrieve.call_args.kwargs["k"], 8)
 
     def test_a_longer_question_searches_on_its_own(self) -> None:

@@ -52,6 +52,7 @@ def gather(question: str, limits: Options, emit: Callable[[Step], None],
            resolved: str | None = None) -> Evidence:
     queries = plan(question)
     queries[0] = resolved or question
+    attribute = set(terms(question)) if resolved and resolved != question else set()
     emit(Step("plan", "check both parts" if len(queries) > 1 else "look up sources"))
     load = lru_cache(maxsize=None)(engine.file_chunks)
     hits = {}
@@ -65,6 +66,13 @@ def gather(question: str, limits: Options, emit: Callable[[Step], None],
         found, decision = engine.lookup(query, limits.k)
         hits.update((h.chunk_id, h) for h in found)
         accepted = engine.supporting_hits(query, found)
+        if attribute and not i:
+            def best_chunk(hit):
+                same_page = [candidate for candidate in load(hit.source_path)
+                             if page_key(candidate) == page_key(hit)]
+                return max([hit, *same_page],
+                           key=lambda h: len(attribute.intersection(terms(h.chunk_text))))
+            accepted = [best_chunk(hit) for hit in accepted]
         if i:
             # Prioritize a new supporting page without displacing the main anchor.
             accepted = accepted[:1]

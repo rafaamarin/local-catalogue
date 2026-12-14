@@ -50,20 +50,49 @@ def source_hint(hit: Hit) -> str:
     return " ".join(body.split())[:180]
 
 
-_FOLLOW = re.compile(
-    r"^(?:and|but|also|what about|how about|y|además)\b|"
-    r"\b(?:it|its|them|their|they|those|there|that|these|then|he|she|his|her|"
-    r"eso|esa|ese|esos|allí|ellos|ella)\b", re.I
+_ADDITIVE = re.compile(r"^(?:and|but|also|what about|how about|y|además)\b", re.I)
+_ANAPHOR = re.compile(
+    r"\b(?:it|its|them|their|they|those|that|these|then|he|she|his|her|each one|"
+    r"eso|esa|ese|esos|allí|ellos|ella)\b|\bhow many (?:are|were) there\b", re.I,
 )
+_TOPIC_OPENING = re.compile(
+    r"^(?:what(?: (?:do|did|does|is|are|was|were))?|which|when (?:did|does|do)|"
+    r"how (?:big|far|heavy|old|high|long|much|many) (?:is|are|was|were|does|do)|"
+    r"where (?:is|are|was|were|did)|why (?:does|do|did))\s+", re.I,
+)
+_ENTITY = re.compile(r"\b[A-Z][a-zA-Z]+(?:['’]s)?\b|\b[A-Z]{2,}\b")
+
+
+def _dependent(question: str) -> bool:
+    prefix = _ADDITIVE.match(question)
+    clause = question[prefix.end():].strip() if prefix else question
+    # A full subject introduced ahead of a pronoun starts its own topic.
+    pronoun = _ANAPHOR.search(clause)
+    if pronoun:
+        opening = _TOPIC_OPENING.sub("", clause[:pronoun.start()]).strip()
+        opening = re.sub(r"^(?:what|which|when|where|how|why|who)\b", "", opening, flags=re.I)
+        return not _ENTITY.search(opening)
+    return bool(prefix and len(clause.split()) <= 4)
+
+
+def subject_for(question: str, turns: list[Earlier]) -> str:
+    """Find an earlier subject without treating a previous answer as evidence."""
+    if not _dependent(question):
+        return ""
+    eligible = [turn for turn in turns if turn.kind not in ("error", "insufficient", "finding")]
+    topics = [(turn, split_query(turn.question).search_text) for turn in eligible]
+    for _, topic in reversed(topics):
+        if not _dependent(topic):
+            subject = _TOPIC_OPENING.sub("", topic).strip(" ?.!")
+            subject = re.split(r"\s+(?:compared (?:with|to)|while)\s+", subject, maxsplit=1, flags=re.I)[0]
+            subject = re.sub(r"\s+(?:do|did|does)$", "", subject, flags=re.I)
+            return subject
+    return ""
 
 
 def resolve(question: str, turns: list[Earlier]) -> str:
-    """Anchor an elliptical question to its topic and latest cited passage."""
-    if not turns or not _FOLLOW.search(question):
-        return question
-    topic = next((t for t in reversed(turns) if not _FOLLOW.search(t.question)), turns[0])
-    hint = turns[-1].hint
-    return " ".join(filter(None, (topic.question, hint, question)))
+    subject = subject_for(question, turns)
+    return f"{question} {subject}" if subject else question
 
 
 _SCHEMA = 1

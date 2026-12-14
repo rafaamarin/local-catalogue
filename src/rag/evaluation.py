@@ -16,7 +16,7 @@ from pathlib import Path
 from src.rag import engine
 from src.rag.draft import Earlier
 from src.rag.ranking import Decision
-from src.rag.session import resolve, source_hint, split_query
+from src.rag.session import resolve, split_query
 
 
 @dataclass(frozen=True)
@@ -190,9 +190,8 @@ def measure(cases: list[Case], k: int, followups: str | None = None) -> list[Obs
                 decision = engine.decide(query, hits)
                 ms = (time.perf_counter() - start) * 1000
                 if followups:
-                    # Simulate a citation from the top prediction. Never expose references.
-                    hint = source_hint(hits[0]) if hits and decision != Decision.ABSTAIN else ""
-                    history.append(Earlier(case.question, "", (), hint))
+                    kind = "insufficient" if decision == Decision.ABSTAIN else "uncited"
+                    history.append(Earlier(case.question, "", (), kind=kind))
                     if case.turn == 1:
                         continue
                 rows.append(Observation(case, page_ranks(case, hits), ms, tuple(h.chunk_id for h in hits), decision))

@@ -165,7 +165,7 @@ for n in range(6):
             chat = Session(path, "orbit", 60)
             self.assertLessEqual(len(earlier_block(chat.turns)), 60)
             self.assertEqual(chat.turns[0].question, "topic 5")
-            self.assertIn("red glow", resolve("And what caused it?", chat.turns))
+            self.assertIn("topic 5", resolve("And what caused it?", chat.turns))
             full = Session(path, "orbit")
             self.assertEqual(len(full.turns), 6)
             self.assertEqual(full.turns[-1].answer, "a"*100)
@@ -221,13 +221,63 @@ for n in range(6):
         self.assertEqual(split_query("What stores power? Cite the passage like [1].").search_text,
                          "What stores power?")
 
-    def test_followup_uses_predicted_citation_and_no_gold_or_other_dialogue(self):
+    def test_each_one_same_after_process_restart(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "sessions.db"
+            session = Session(path, "orbit")
+            session.remember(Earlier("What do the four reaction wheels on Hubble do?",
+                                     "Unverified explanation.", (), kind="uncited"))
+            Session(path, "orbit").remember(Earlier("Find the unrelated cloud.", "Failed.", (), kind="error"))
+            code = """
+import sys
+from pathlib import Path
+from src.rag.session import Session, resolve
+s = Session(Path(sys.argv[1]), "orbit")
+print(resolve("How much does each one weigh?", s.turns))
+"""
+            replay = subprocess.run([sys.executable, "-c", code, str(path)],
+                                    check=True, capture_output=True, text=True)
+            result = replay.stdout.strip()
+            self.assertTrue(result.startswith("How much does each one weigh?"))
+            self.assertIn("reaction wheels on Hubble", result)
+            self.assertNotIn("cloud", result)
+
+    def test_topic_switch_and_zero_history_ignore_hints(self):
+        question = "And what are Saturn's rings made of?"
+        turns = [Earlier("What does Hubble weigh?", "27,000 pounds.", ("c",), "old weight")]
+        self.assertEqual(resolve(question, turns), question)
+        follow = "How much does each one weigh?"
+        self.assertEqual(resolve(follow, []), follow)
+
+    def test_new_attribute_displaces_old_answer(self):
+        from src.rag.__main__ import _chat_turn
+        from src.rag.draft import Completion
+
+        hit = engine.Hit("wheel", "hst.pdf", "pdf", "p. 2",
+                         "Hubble has four 100-pound reaction wheels. They turn the telescope.", .9)
+        with (tempfile.TemporaryDirectory() as temp,
+              patch.object(engine, "retrieve", return_value=[hit]) as search,
+              patch.object(engine, "file_chunks", return_value=[hit]),
+              patch("src.rag.__main__.complete_chat", return_value=Completion(
+                  "They turn the telescope [1].")) as writer):
+            path = Path(temp) / "sessions.db"
+            session = Session(path, "orbit")
+            session.remember(Earlier("What do the reaction wheels do?", "They turn the telescope [1].",
+                                     ("wheel",), kind="cited"))
+            turn = _chat_turn("How much does each one weigh?", recall=Session(path, "orbit"))
+            self.assertIn("react", search.call_args.args[0])
+            self.assertIn("Resolved subject", writer.call_args.args[1])
+            self.assertIn("100-pound", writer.call_args.args[1])
+            self.assertIn("Closest excerpt", turn.text)
+
+    def test_followup_uses_topic_without_predicted_citation_or_gold(self):
         cases = load_cases(Path("eval/nasa_followups_v1.jsonl"), "dev", True)
         fake = engine.Hit("123", "file", "pdf", "p. 1", "header\npredicted evidence", 1)
         with patch.object(engine, "retrieve", return_value=[fake]) as search:
             rows = measure(cases, 5, "resolved")
         self.assertEqual(len(rows), sum(c.turn > 1 for c in cases))
-        self.assertIn("predicted evidence", search.call_args_list[2].args[0])
+        self.assertNotIn("predicted evidence", search.call_args_list[2].args[0])
+        self.assertIn("Surabaya", search.call_args_list[2].args[0])
         for case, call in zip(cases, search.call_args_list[1:], strict=True):
             if case.turn == 1:
                 self.assertEqual(call.args[0], case.question)

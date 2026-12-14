@@ -276,6 +276,8 @@ def reading_message(
     readings: list[Reading],
     root: Path | None = None,
     earlier: Sequence[Earlier] | None = None,
+    *,
+    subject: str = "",
 ) -> str:
     blocks = [
         f"[{index}] {display_path(reading.source_path, root)} | {reading.span}\n{reading.text}"
@@ -283,6 +285,8 @@ def reading_message(
     ]
     pages = "\n\n".join(blocks)
     body = f"Question: {question}\n\nPages:\n{pages}\n\nQuestion again: {question}"
+    if subject:
+        body = f"Resolved subject: {subject}\n\n{body}"
     block = earlier_block(earlier)
     if not block:
         return body
@@ -539,9 +543,9 @@ class Prompt:
 
 
 def fit_prompt(question: str, readings: list[Reading], root: Path | None,
-               prior: Sequence[Earlier], limits: Options) -> Prompt:
+               prior: Sequence[Earlier], limits: Options, *, subject: str = "") -> Prompt:
     """Reserve the output first. Drop history before displacing the question."""
-    base = reading_message(question, [], root)
+    base = reading_message(question, [], root, subject=subject)
     room = limits.input_bytes - len(READING.encode()) - len(base.encode())
     history = fit_turns(prior, limits.history_chars)
     while history and len(earlier_block(history).encode()) + 2 > room // 2:
@@ -574,4 +578,4 @@ def fit_prompt(question: str, readings: list[Reading], root: Path | None,
         remaining -= len(text)
     if not kept:
         raise ValueError("No room for evidence. Increase --context-tokens or reduce --max-tokens.")
-    return Prompt(reading_message(question, kept, root, history), kept, truncated)
+    return Prompt(reading_message(question, kept, root, history, subject=subject), kept, truncated)
