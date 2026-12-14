@@ -389,6 +389,29 @@ engine.index_catalog(data_dir=root / "corpus")
         self.assertNotEqual(first["snapshot_id"], second["snapshot_id"])
         self.assertEqual(engine.read_manifest(), second)
 
+    def test_first_start_sample_then_restart_reuses_index(self):
+        from src.rag.__main__ import _start
+        from src.rag.options import Options
+
+        with (patch.object(engine, "ROOT", self.root),
+              patch("src.rag.__main__._chat", return_value=0) as chat,
+              patch("src.rag.__main__._models", side_effect=RuntimeError("Writer unreachable."))):
+            self.data.rename(self.root / "data-example")
+            self.assertEqual(_start(None, None, Options()), 0)
+            self.assertEqual(_start(None, None, Options()), 0)
+        self.assertEqual(self.embed.call_count, 1)
+        self.assertTrue(all(call.kwargs["search_only"] for call in chat.call_args_list))
+
+    def test_start_does_not_replace_custom_scope(self):
+        from src.rag.__main__ import _start
+        from src.rag.options import Options
+
+        first = index_catalog(data_dir=self.data)
+        with patch("src.rag.__main__._chat", return_value=0):
+            with self.assertRaisesRegex(ValueError, "index --data"):
+                _start(self.root / "other", None, Options())
+        self.assertEqual(engine.read_manifest(), first)
+
     def test_persistent_vector_hit_does_not_import_torch(self):
         self.enterContext(patch.object(engine, "INDEX_DIR", self.root))
         self.addCleanup(engine._close_snapshot)

@@ -4,7 +4,7 @@ This repository is one product: a local catalog of the files a person indexes.
 
 ## Surface
 
-The catalog surface is `python -m src.rag`. `src/notebook` is a separate in-process UI. Do not delete catalog chat.
+The catalog surface is `python -m src.rag`. `start` reuses the saved scope or initializes the starter corpus. `chat --search-only` and `/ask QUESTION` reuse the warm reader without a writer. `src/notebook` is a separate in-process UI. Do not delete catalog chat.
 
 Do not load the notebook model while the writer server is up. Do not start a second model server. If the server does not answer, the turn says the model is unreachable. Do not launch another copy.
 

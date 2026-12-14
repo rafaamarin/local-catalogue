@@ -46,9 +46,18 @@ Traces list the ranked hits with path, page, and cosine score so you can open th
 
 When `RAG_LLM_MODEL` is unset, the client reads `GET /v1/models`. One id marked loaded wins. If none are marked loaded and the list has one id, that id is sent. An empty list tells you to set `RAG_LLM_MODEL`. Otherwise the client raises and does not POST. Each writer request is one system message, one user message, a configurable output limit of 1,500 tokens by default (`max_tokens`), and `chat_template_kwargs.enable_thinking` false to disable thinking on compatible templates. See the [verified server and template contract](docs-review/GENERATOR.md).
 
+## Start from the terminal
+
+Run `uv run python -m src.rag start` or `./local-catalogue`. On first use it indexes
+`data-example/` with `google/embeddinggemma-2`. Use `--data PATH` to choose the first
+catalog's scope and `RAG_EMBED_MODEL` to choose its model. Later launches reuse the
+saved catalog. A changed corpus gets a rebuild message. If the writer is unreachable
+or has no selected model, the same session opens in search-only mode. Run
+`chat --search-only` directly for repeated retrieval, or use `/ask QUESTION` in chat.
+
 ## Prerequisites
 
-Python 3.12 and [uv](https://docs.astral.sh/uv/). `RAG_EMBED_MODEL` is required for `index`, `eval`, `ask`, `draft`, and `chat` — there is no default.
+Python 3.12 and [uv](https://docs.astral.sh/uv/). `RAG_EMBED_MODEL` is required for the standalone `index`, `eval`, `ask`, `draft`, and `chat` commands.
 
 The first `index` downloads the embedding model into `~/.cache/huggingface`. You need network once, Hub access for that id (account, license accept, and `hf auth login` when the repo is gated), and disk for the cache.
 

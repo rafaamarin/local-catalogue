@@ -42,7 +42,7 @@ def completion_model() -> str:
     return _loaded_model_id()
 
 
-def _loaded_model_id() -> str:
+def _models() -> object:
     chat = completion_url()
     if not chat.endswith(_CHAT_SUFFIX):
         raise RuntimeError(_MODEL_REQUIRED)
@@ -50,9 +50,16 @@ def _loaded_model_id() -> str:
     try:
         response = httpx.get(url, timeout=5)
         response.raise_for_status()
-        body = response.json()
-    except Exception as exc:
-        raise RuntimeError(_MODEL_REQUIRED) from exc
+        return response.json()
+    except (httpx.HTTPError, ValueError) as exc:
+        raise RuntimeError("Writer unreachable at RAG_LLM_URL. Check the configured server.") from exc
+
+
+def _loaded_model_id() -> str:
+    try:
+        body = _models()
+    except RuntimeError as exc:
+        raise RuntimeError(f"{exc} {_MODEL_REQUIRED}") from None
     chosen = _listed_model_id(body)
     if chosen is None:
         data = body.get("data") if isinstance(body, dict) else None
@@ -184,6 +191,37 @@ def _writer_failure(exc: Exception) -> str:
     else:
         reason = str(exc)
     return f"The model did not answer ({type(exc).__name__}: {reason})."
+
+
+def _start(data: Path | None, name: str | None, limits: Options) -> int:
+    import shlex
+
+    from src.rag import engine
+
+    if engine.DB_PATH.exists():
+        manifest = engine.read_manifest()
+        scope = engine.ROOT / manifest["data_dir"]
+        if data is not None and data.resolve() != scope.resolve():
+            raise ValueError(f"Existing catalog uses {manifest['data_dir']}. "
+                             "Use index --data explicitly to change scope.")
+        os.environ.setdefault("RAG_EMBED_MODEL", manifest["model_name"])
+        engine.require_current_index(manifest)
+        if engine.input_fingerprints(scope) != manifest["inputs"]:
+            command = shlex.quote(manifest["data_dir"])
+            print(f"Catalog inputs changed. Rebuild with /index or python -m src.rag index --data {command}.")
+    else:
+        scope = data if data is not None else engine.ROOT / "data-example"
+        os.environ.setdefault("RAG_EMBED_MODEL", "google/embeddinggemma-2")
+        print(f"Indexing {engine.rel_path(scope)} with {engine.embedding_model()}.", flush=True)
+        engine.index_catalog(data_dir=scope)
+    try:
+        body = _models()
+        if not os.getenv("RAG_LLM_MODEL", "").strip() and _listed_model_id(body) is None:
+            raise RuntimeError("Writer model is unresolved. Set RAG_LLM_MODEL to the loaded id.")
+    except RuntimeError as exc:
+        print(f"{exc} Search is available now.")
+        return _chat(name, limits, search_only=True)
+    return _chat(name, limits)
 
 
 def _chat(name: str | None, limits: Options, *, search_only: bool = False) -> int:
@@ -572,6 +610,11 @@ def main() -> None:
     draft_parser.add_argument("--timepoint", default=None, help="exact timepoint match")
     draft_parser.add_argument("--findings", type=Path, default=None, help="findings CSV")
 
+    start_parser = sub.add_parser("start", help="open an existing catalog or index the starter files")
+    start_parser.add_argument("--data", type=Path)
+    start_parser.add_argument("--session")
+    add_options(start_parser)
+
     chat_parser = sub.add_parser("chat", help="stay open: retrieve, then explain with the local model")
     chat_parser.add_argument("--guide", action="store_true", help="print the how-to and exit")
 
@@ -610,12 +653,17 @@ def main() -> None:
     sub.add_parser("serve", help="refuses: does not start a server")
 
     args = parser.parse_args()
-    if args.cmd in ("ask", "draft", "chat"):
+    if args.cmd in ("ask", "draft", "chat", "start"):
         os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")
         try:
             limits = options(args)
         except ValueError as exc:
             parser.error(str(exc))
+    if args.cmd == "start":
+        try:
+            raise SystemExit(_start(args.data, args.session, limits))
+        except (RuntimeError, ValueError, OSError) as exc:
+            raise SystemExit(str(exc)) from None
     if args.cmd == "index":
         from src.rag.engine import index_catalog
 
