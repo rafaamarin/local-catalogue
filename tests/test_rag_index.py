@@ -198,6 +198,26 @@ class ReliabilityTest(unittest.TestCase):
         self.embed = self.enterContext(patch.object(engine, "embed_texts",
                                                    return_value=[[0.25] * EMBED_DIM]))
 
+    @unittest.skipIf(os.name == "nt", "Windows readers release the file after every read")
+    def test_reuse_stops_at_external_snapshot_replacement(self):
+        self.addCleanup(engine._close_snapshot)
+        self.enterContext(patch.object(engine, "INDEX_DIR", self.root))
+        self.file.write_text("original record")
+        index_catalog(data_dir=self.data)
+        # Stage an independent publisher's database before opening the reader.
+        other = self.root / "other.duckdb"
+        self.file.write_text("replacement record")
+        with patch.object(engine, "DB_PATH", other):
+            index_catalog(data_dir=self.data)
+        with patch.object(duckdb, "connect", wraps=duckdb.connect) as opened:
+            self.assertIn("original", retrieve("original")[0].chunk_text)
+            self.assertEqual(engine.stored_chunk_count(), 1)
+            self.assertEqual(opened.call_count, 1)
+            other.replace(engine.DB_PATH)
+            # A stale BM25 index would request IDs absent from the new snapshot.
+            self.assertIn("replacement", retrieve("original")[0].chunk_text)
+            self.assertEqual(opened.call_count, 2)
+
     def test_reuse_rechecks_bytes_and_ignores_a_stale_mirror(self):
         first = index_catalog(data_dir=self.data)
         engine.MANIFEST_PATH.write_text("{}")

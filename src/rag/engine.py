@@ -601,9 +601,41 @@ def cached_query_vector(question: str, path: Path | None = None) -> list[float]:
     return vector
 
 
+@dataclass
+class _Snapshot:
+    key: tuple[Path, int, int]
+    db: duckdb.DuckDBPyConnection | None = None
+    lexicon: BM25 | None = None
+
+
+_snapshot: _Snapshot | None = None
+
+
+def _close_snapshot() -> None:
+    global _snapshot
+    if _snapshot and _snapshot.db is not None:
+        _snapshot.db.close()
+    _snapshot = None
+
+
 def connect(read_only: bool = False) -> duckdb.DuckDBPyConnection:
-    INDEX_DIR.mkdir(parents=True, exist_ok=True)
-    return duckdb.connect(str(DB_PATH), read_only=read_only)
+    """Give each read a disposable cursor on the current published snapshot."""
+    global _snapshot
+    if not read_only:
+        _close_snapshot()
+        DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+        return duckdb.connect(str(DB_PATH))
+    stat = DB_PATH.stat()
+    key = (DB_PATH, stat.st_ino, stat.st_mtime_ns)
+    if _snapshot is None or _snapshot.key != key:
+        # Close the old handle before DuckDB can reuse it for the same path.
+        _close_snapshot()
+        _snapshot = _Snapshot(key)
+    if os.name == "nt":  # An open file could prevent replacement by another process.
+        return duckdb.connect(str(DB_PATH), read_only=True)
+    if _snapshot.db is None:
+        _snapshot.db = duckdb.connect(str(DB_PATH), read_only=True)
+    return _snapshot.db.cursor()
 
 
 def file_chunks(source_path: str) -> list[Hit]:
@@ -730,6 +762,7 @@ def index_catalog(rebuild: bool = True, data_dir: Path | None = None) -> dict[st
             raise RuntimeError("Catalog inputs changed during indexing. Retry the build.")
         mirror = Path(tmp) / MANIFEST_PATH.name
         mirror.write_text(payload, encoding="utf-8")
+        _close_snapshot()
         staged.replace(DB_PATH)  # single commit point for data and metadata
         mirror.replace(MANIFEST_PATH)  # human-readable copy only
     print(f"wrote {manifest['vector_db_path']} chunks={len(chunks)}")
@@ -900,17 +933,21 @@ def name_phrases(question: str) -> list[str]:
     return found[:2]
 
 
-_LEXICON: tuple[tuple[Path, int, int], BM25] | None = None
-
-
-def _lexicon(con: duckdb.DuckDBPyConnection) -> BM25:
-    global _LEXICON
-    stat = DB_PATH.stat()
-    key = (DB_PATH, stat.st_ino, stat.st_mtime_ns)
-    if _LEXICON is None or _LEXICON[0] != key:
-        rows = con.execute("SELECT chunk_id, chunk_text FROM chunks").fetchall()
-        _LEXICON = key, BM25.build(rows)
-    return _LEXICON[1]
+def _bm25_hits(con: duckdb.DuckDBPyConnection, question: str,
+               vector: list[float], depth: int) -> list[Hit]:
+    assert _snapshot is not None
+    if _snapshot.lexicon is None:
+        texts = con.execute("SELECT chunk_id, chunk_text FROM chunks").fetchall()
+        _snapshot.lexicon = BM25.build(texts)
+    ids = _snapshot.lexicon.search(question, depth)
+    rows = con.execute(
+        f"""SELECT chunk_id, source_path, modality, locator, chunk_text,
+                   array_cosine_similarity(embedding, ?::FLOAT[{EMBED_DIM}])
+            FROM chunks WHERE chunk_id IN (SELECT unnest(?))""",
+        [vector, ids],
+    ).fetchall()
+    matches = {hit.chunk_id: hit for hit in hits_from_rows(rows)}
+    return [matches[key] for key in ids]
 
 
 def decide(question: str, ranked: list[Hit], *, min_gap: int = 3,
@@ -967,20 +1004,13 @@ def retrieve(question: str, k: int = 8) -> list[Hit]:
         require_current_index(read_manifest(con))
         vector = cached_query_vector(question)
         dense = semantic_hits(con, vector, depth)
-        lexical_ids = _lexicon(con).search(question, depth)
-        rows = con.execute(
-            f"""SELECT chunk_id, source_path, modality, locator, chunk_text,
-                       array_cosine_similarity(embedding, ?::FLOAT[{EMBED_DIM}])
-                FROM chunks WHERE chunk_id IN (SELECT unnest(?))""",
-            [vector, lexical_ids],
-        ).fetchall()
-        matches = {hit.chunk_id: hit for hit in hits_from_rows(rows)}
+        lexical = _bm25_hits(con, question, vector, depth)
         # Retain exact identifiers, paths and addresses even when punctuation
         # separates their terms in the lexical index.
         required, wants_email = query_needles(question)
         exact = lexical_hits(con, vector, required, wants_email, k)
         ordered = {hit.chunk_id: hit for hit in exact}
-        ordered.update((key, matches[key]) for key in lexical_ids)
+        ordered.update((hit.chunk_id, hit) for hit in lexical)
     candidates = fuse(dense, list(ordered.values()), max(k, 3))
     # Break close rank ties with complete names, preserving the rest of the order.
     phrases = [phrase.casefold() for phrase in name_phrases(question)]
