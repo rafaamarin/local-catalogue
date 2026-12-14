@@ -1,11 +1,14 @@
+import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 from src.rag.__main__ import _chat_turn
 from src.rag.agent import gather
-from src.rag.draft import Reading, guard_cited
+from src.rag.draft import Completion, Reading, guard_cited
 from src.rag.engine import Hit, INSUFFICIENT
 from src.rag.options import Options
+from src.rag.session import Session
 
 
 class AgentTest(unittest.TestCase):
@@ -19,7 +22,7 @@ class AgentTest(unittest.TestCase):
             self.assertEqual(events[-1].stage, "answer")
             self.assertIn("Alpha counts", prompt)
             self.assertIn("Beta counts", prompt)
-            return "Alpha counts 11 stars [1]. Beta counts 22 stars [2]."
+            return Completion("Alpha counts 11 stars [1]. Beta counts 22 stars [2].")
 
         with (
             patch("src.rag.engine.retrieve", side_effect=[[self.alpha], [self.beta]]) as search,
@@ -43,7 +46,7 @@ class AgentTest(unittest.TestCase):
         with (
             patch("src.rag.engine.retrieve", return_value=[self.alpha]) as retrieve,
             patch("src.rag.engine.file_chunks", return_value=[self.alpha]),
-            patch("src.rag.__main__.complete_chat", return_value="Alpha counts 11 stars [1].") as writer,
+            patch("src.rag.__main__.complete_chat", return_value=Completion("Alpha counts 11 stars [1].")) as writer,
         ):
             answer = answer_question(question, k=1)
             retrieve.assert_called_once_with(question, k=3)
@@ -85,14 +88,52 @@ class AgentTest(unittest.TestCase):
     def test_numeric_boundaries_and_citation_scope(self):
         pages = [Reading("a", "p. 2", "17 years."), Reading("b", "p. 3", "7 years.")]
         for answer in ("7 years [1].", "17 years [3].", "17 years [2].", "7 years [0]."):
-            self.assertEqual(guard_cited(answer, pages, "en"), INSUFFICIENT["en"])
-        self.assertEqual(guard_cited("7 years [2].", pages, "en"), "7 years [2].")
+            self.assertEqual(guard_cited(answer, pages, "en").kind, "excerpt")
+        self.assertEqual(guard_cited("7 years [2].", pages, "en").cited_slots, (2,))
 
     def test_verbatim_quote_may_wrap_but_paraphrases_need_citations(self):
         pages = [Reading("a", "p. 1", "Many of these\nvessels are fishing boats.")]
         quote = "Many of these vessels are fishing boats."
-        self.assertEqual(guard_cited(quote, pages, "en"), quote + " [1]")
-        self.assertEqual(guard_cited("These ships catch fish. [1]", pages, "en"),
+        self.assertEqual(guard_cited(quote, pages, "en").text, quote + " [1]")
+        self.assertEqual(guard_cited("These ships catch fish. [1]", pages, "en").text,
                          "These ships catch fish [1].")
-        for text in ("These ships catch fish.", "[1]", "They found 7 fish. [1]", "Fishing. [2]"):
-            self.assertEqual(guard_cited(text, pages, "en"), INSUFFICIENT["en"])
+        self.assertEqual(guard_cited("These ships catch fish.", pages, "en").kind, "uncited")
+        for text in ("[1]", "They found 7 fish. [1]", "Fishing. [2]"):
+            self.assertEqual(guard_cited(text, pages, "en").kind, "excerpt")
+
+    def test_mixed_reply_never_promotes_invalid_claims(self):
+        pages = [Reading("a", "p. 2", "Six large batteries store power. 11.5 volts. 546 miles.")]
+        reply = guard_cited("Six large batteries store power [1]. Hubble uses stored energy. "
+                            "Two batteries charge. 11,000 people [1]. 11.5 tons. 546 kilometers. "
+                            "Invalid citation [-1].", pages, "en")
+        self.assertEqual(reply.kind, "mixed")
+        self.assertEqual(reply.cited_slots, (1,))
+        self.assertIn("Uncited draft", reply.text)
+        for unsafe in ("Two batteries", "11,000", "11.5 tons", "546 kilometers", "[-1]"):
+            self.assertNotIn(unsafe, reply.text)
+
+    def test_uncited_battery_answer_visible_without_cited_id(self):
+        hit = Hit("battery", "notes.pdf", "pdf", "p. 2", "Six large batteries store electrical power.", 0.9)
+        with (tempfile.TemporaryDirectory() as tmp,
+              patch("src.rag.engine.retrieve", return_value=[hit]),
+              patch("src.rag.engine.file_chunks", return_value=[hit]),
+              patch("src.rag.__main__.complete_chat", return_value=
+                    Completion("Six large batteries store Hubble's power while it is in Earth's shadow."))):
+            path = Path(tmp) / "sessions.db"
+            session = Session(path, "orbit")
+            turn = _chat_turn("What stores power?", recall=session)
+            self.assertIn("Uncited draft", turn.text)
+            self.assertIn("Six large batteries store Hubble's power", turn.text)
+            self.assertEqual(Session(path, "orbit").turns[-1].cited, ())
+
+    def test_fallback_does_not_seed_a_citation_after_restart(self):
+        with (tempfile.TemporaryDirectory() as tmp,
+              patch("src.rag.engine.retrieve", return_value=[self.alpha]),
+              patch("src.rag.engine.file_chunks", return_value=[self.alpha]),
+              patch("src.rag.__main__.complete_chat", return_value=Completion("11,000 people [1]."))):
+            path = Path(tmp) / "sessions.db"
+            _chat_turn("How many stars does Alpha count?", recall=Session(path, "orbit"))
+            old = Session(path, "orbit").turns[-1]
+            self.assertEqual(old.cited, ())
+            self.assertEqual(old.hint, "")
+            self.assertNotIn("11,000", old.answer)

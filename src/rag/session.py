@@ -262,7 +262,7 @@ class Session:
                         if row_id not in self._warned:
                             warnings.warn(f"Session turn {row_id} has malformed references.", stacklevel=2)
                             self._warned.add(row_id)
-                    turns.append(Earlier(q, a, cited, hint if kind != "legacy" else ""))
+                    turns.append(Earlier(q, a, cited, hint if kind == "cited" else "", kind))
                     size += len(q) + len(a)
                     if size >= self.budget:
                         break
@@ -300,7 +300,7 @@ class Session:
                 db.execute("""INSERT INTO turns(session, question, answer, cited, hint,
                               request_id, search_text, kind, refs) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                            (self.name, turn.question, turn.answer, json.dumps(turn.cited), turn.hint,
-                            request.id, turn.question, "cited" if turn.cited else "uncited", "[]"))
+                            request.id, turn.question, turn.kind or ("cited" if turn.cited else "uncited"), "[]"))
         self.refresh()
         if conflict:
             raise SessionConflict()

@@ -19,6 +19,7 @@ from src.rag.chat import (
     plain_prose,
     run_chat,
 )
+from src.rag.draft import Completion
 from src.rag.theme import paint, set_enabled, terminal_color, visible_width
 
 
@@ -447,7 +448,7 @@ class TerminalTest(unittest.TestCase):
         neighbor = Hit("n", "orbits.pdf", "pdf", "p. 3", "More details here.", 0.7)
         with (patch("src.rag.engine.retrieve", return_value=[hit]),
               patch("src.rag.engine.file_chunks", return_value=[hit, neighbor]),
-              patch("src.rag.__main__.complete_chat", return_value="Orbital motion [1].")):
+              patch("src.rag.__main__.complete_chat", return_value=Completion("Orbital motion [1]."))):
             turn = _chat_turn("Explain orbital motion.")
         self.assertIn("[1] Read p. 2-3", turn.text)
         self.assertNotIn(neighbor.chunk_text, turn.text)

@@ -44,7 +44,7 @@ class BudgetTest(unittest.TestCase):
         choice = {"finish_reason": "length", "message": {"content": "partial"}}
         response.json.return_value = {"choices": [choice]}
         with patch("httpx.post", return_value=response), patch.dict(os.environ, RAG_LLM_MODEL="test"):
-            self.assertIn("length limit", complete_chat("s", "q"))
+            self.assertIn("length limit", complete_chat("s", "q").notices[0])
             choice["message"]["content"] = None
             with self.assertRaisesRegex(RuntimeError, "length limit"):
                 complete_chat("s", "q")

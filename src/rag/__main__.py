@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import argparse
 import os
-import re
 from dataclasses import replace
 from collections.abc import Sequence
 from typing import TYPE_CHECKING
@@ -12,7 +11,7 @@ from pathlib import Path
 
 import httpx
 
-from src.rag.draft import Earlier, thread_text
+from src.rag.draft import Completion, Earlier, Reply, thread_text
 from src.rag.options import Options, add_options, options
 from src.rag.session import Request, Session, active_chat, maintain, resolve, source_hint
 
@@ -29,7 +28,6 @@ _SERVE_REFUSAL = (
     "This command does not start a server. "
     "Set RAG_LLM_URL to the server that is already running."
 )
-_TAG_RE = re.compile(r"\[(\d+)\]")
 
 
 def completion_url() -> str:
@@ -114,7 +112,7 @@ def completion_payload(system: str, user: str, limits: Options = Options(),
 
 
 def complete_chat(system: str, user: str, limits: Options = Options(),
-                  images: Sequence[PageImage] = ()) -> str:
+                  images: Sequence[PageImage] = ()) -> Completion:
     """POST one chat completion to the OpenAI-compatible server already running."""
     payload = completion_payload(system, user, limits, images)
     response = httpx.post(
@@ -128,39 +126,23 @@ def complete_chat(system: str, user: str, limits: Options = Options(),
         content = choice["message"]["content"]
     except (KeyError, IndexError, TypeError):
         raise RuntimeError("The model returned an empty completion.") from None
-    if choice.get("finish_reason") == "length":
-        if not content:
+    finish = choice.get("finish_reason")
+    if not isinstance(content, str) or not content.strip():
+        if finish == "length":
             raise RuntimeError("Writer stopped at its length limit without returning text.")
-        return content + "\n\nWriter stopped at its length limit."
-    if not isinstance(content, str) or content == "":
         raise RuntimeError("The model returned an empty completion.")
-    return content
+    return Completion(content, finish)
 
 
 def _remember(recall, question: str, answer: str, cited: tuple[str, ...], hint: str = "",
-              *, request: Request | None = None) -> None:
+              *, request: Request | None = None, kind: str = "") -> None:
     if recall is None:
         return
-    turn = Earlier(question, answer, cited, hint)
+    turn = Earlier(question, answer, cited, hint, kind)
     if request is None:
         recall.remember(turn)
     else:
         recall.remember(turn, request)
-
-
-def _cited_ids(paragraph: str, packed) -> tuple[str, ...]:
-    found: list[str] = []
-    seen: set[str] = set()
-    for match in _TAG_RE.finditer(paragraph):
-        index = int(match.group(1))
-        if index < 1 or index > len(packed):
-            continue
-        chunk_id = packed[index - 1].chunk_id
-        if chunk_id in seen:
-            continue
-        seen.add(chunk_id)
-        found.append(chunk_id)
-    return tuple(found)
 
 
 def _mentioned_records(answer: str, rows: list) -> tuple[str, ...]:
@@ -288,7 +270,7 @@ def _chat_turn(line: str, *, color: bool = False, root: Path | None = None, reca
 
     request = recall.begin() if isinstance(recall, Session) else None
     if advice_request(line):
-        _remember(recall, line, ADVICE_REPLY, (), request=request)
+        _remember(recall, line, ADVICE_REPLY, (), request=request, kind="insufficient")
         return Turn(explanation_text(ADVICE_REPLY), [])
     if is_findings_line(line):
         return _findings_turn(line, Trace, Turn, finding_cards, plain_prose, color, root, recall, limits, request)
@@ -343,7 +325,7 @@ def _catalog_turn(
         panel_and_support,
     )
     from src.rag.engine import INSUFFICIENT, catalog_read, is_spanish, short_quote
-    from src.rag.steer import HYPOTHESIS_LABEL, hypothesis_request, steer_reply
+    from src.rag.steer import HYPOTHESIS_LABEL, hypothesis_request
     from src.rag.theme import color_scope, paint
 
     with color_scope(color):
@@ -353,7 +335,7 @@ def _catalog_turn(
             evidence = gather(question, limits, emit, query)
             if not evidence.anchors:
                 panel, _, language = panel_and_support(question, evidence.hits, color=color, root=root)
-                _remember(recall, question, INSUFFICIENT[language], (), request=request)
+                _remember(recall, question, INSUFFICIENT[language], (), request=request, kind="insufficient")
                 traces = _cited_traces(trace_type, evidence.hits, root)
                 body = f"{LOW_CONFIDENCE}\n{panel}" if evidence.hits else panel
                 if hypothesis_request(question):
@@ -393,25 +375,26 @@ def _catalog_turn(
         if prompt.truncated:
             lines += "\nContext truncated to fit the configured budget."
 
-        def complete() -> str:
+        def complete() -> Reply:
             emit(Step("answer", "local writer"))
-            notice = ""
+            notices = ()
             if limits.images and not images:
-                notice = "No page image available within budget. Used text only."
+                notices = ("No page image available within budget. Used text only.",)
             try:
                 raw = complete_chat(READING, prompt.user, limits=budget, images=images)
             except httpx.HTTPStatusError as exc:
                 if not images or exc.response.status_code not in (400, 415, 422):
                     raise
-                notice = "Writer rejected image input. Retried with text only."
+                notices = ("Writer rejected image input. Retried with text only.",)
                 raw = complete_chat(READING, prompt.user, limits=limits)
-            answer = guard_cited(plain(raw), readings, language)
-            if answer.startswith(INSUFFICIENT[language]):
+            reply = guard_cited(plain(raw.text), readings, language)
+            if reply.kind == "excerpt":
                 quote = short_quote(readings[0].text, question)
-                label = ("El modelo no aportó una cita válida. Pasaje más cercano" if language == "es"
-                         else "Writer supplied no usable citation. Closest passage")
-                answer = answer.replace(INSUFFICIENT[language], f"{label} [1]\n{quote}")
-            return f"{answer}\n{notice}" if notice else answer
+                label = "Pasaje más cercano" if language == "es" else "Closest excerpt"
+                reply = replace(reply, text=f"{label}\n{quote}")
+            if hypothesis_request(question) and not reply.text.startswith(HYPOTHESIS_LABEL):
+                reply = replace(reply, text=f"{HYPOTHESIS_LABEL}\n{reply.text}")
+            return replace(reply, notices=notices + raw.notices)
 
         def shown(paragraph: str, *, failed: bool = False) -> str:
             body = explanation_text(paragraph, failed=failed)
@@ -420,17 +403,17 @@ def _catalog_turn(
             return paint("dim", lines) + "\n\n" + body
 
         try:
-            paragraph = steer_reply(question, complete)
+            reply = complete()
         except SystemExit:
             return turn_type(lines, traces)
         except Exception as exc:
             note = _writer_failure(exc)
-            _remember(recall, question, note, (), request=request)
+            _remember(recall, question, note, (), request=request, kind="error")
             return turn_type(shown(note, failed=True), traces)
-        cited = _cited_ids(paragraph, packed)
-        hint = next((source_hint(h) for h in packed if h.chunk_id in cited), "")
-        _remember(recall, question, paragraph, cited, hint, request=request)
-        return turn_type(shown(paragraph), traces)
+        cited = tuple(dict.fromkeys(packed[slot-1].chunk_id for slot in reply.cited_slots))
+        hint = source_hint(packed[reply.cited_slots[0]-1]) if reply.kind == "cited" else ""
+        _remember(recall, question, reply.text, cited, hint, request=request, kind=reply.kind)
+        return turn_type(shown("\n".join((reply.text, *reply.notices))), traces)
 
 
 def _findings_turn(
@@ -455,7 +438,7 @@ def _findings_turn(
     with color_scope(color):
         parsed = _parse_fields(line)
         if isinstance(parsed, str):
-            _remember(recall, line, f"Unknown field: {parsed}", (), request=request)
+            _remember(recall, line, f"Unknown field: {parsed}", (), request=request, kind="finding")
             return turn_type(f"Unknown field: {parsed}", [])
         flags = {name: parsed.get(name) for name in ("outcome", "group", "statistic", "timepoint")}
         accepted, rejected = query_findings(load_findings(DEFAULT_FINDINGS), **flags)
@@ -464,7 +447,7 @@ def _findings_turn(
             names = ", ".join(str(row.get("record_id") or "") for row in rejected)
             shown = f"{shown}\n\nLeft out, value not in the quote: {names}"
         if not accepted:
-            _remember(recall, line, shown, (), request=request)
+            _remember(recall, line, shown, (), request=request, kind="finding")
             return turn_type(shown, traces)
         note = render_note(accepted, rejected, **flags)
 
@@ -474,7 +457,7 @@ def _findings_turn(
             if block:
                 message = f"{block}\n\n{message}"
             raw = complete_chat(SYSTEM, message, limits=limits)
-            return guard_text(plain(raw), note, "en")
+            return "\n".join((guard_text(plain(raw.text), note, "en"), *raw.notices))
 
         try:
             paragraph = steer_reply(line, complete)
@@ -482,12 +465,12 @@ def _findings_turn(
             return turn_type(shown, traces)
         except Exception as exc:
             failure = _writer_failure(exc)
-            _remember(recall, line, failure, _mentioned_records(failure, accepted), request=request)
+            _remember(recall, line, failure, _mentioned_records(failure, accepted), request=request, kind="finding")
             return turn_type(
                 _explained(failure, shown, lambda text: explanation_text(text, failed=True)),
                 traces,
             )
-        _remember(recall, line, paragraph, _mentioned_records(paragraph, accepted), request=request)
+        _remember(recall, line, paragraph, _mentioned_records(paragraph, accepted), request=request, kind="finding")
         return turn_type(_explained(paragraph, shown, explanation_text), traces)
 
 
@@ -630,11 +613,11 @@ def main() -> None:
                 print(draft_tail(_writer_failure(exc)))
                 return
             paragraph = guard_text(
-                raw,
+                raw.text,
                 note,
                 "es" if is_spanish(question) else "en",
             )
-            print(draft_tail(paragraph))
+            print(draft_tail("\n".join((paragraph, *raw.notices))))
             return
         from src.rag.chat import Trace, Turn, plain_prose
         from src.rag.steer import ADVICE_REPLY, advice_request

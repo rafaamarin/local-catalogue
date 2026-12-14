@@ -24,7 +24,7 @@ from src.rag.chat import (
     run_chat,
 )
 from src.rag.cite import Citation, catalog_target, document_view, file_uri, osc8, resolve_catalog_path
-from src.rag.draft import guard_text
+from src.rag.draft import Completion, guard_text
 from src.rag.steer import ADVICE_REPLY, HYPOTHESIS_LABEL, steer_reply
 from src.rag.theme import set_enabled
 
@@ -290,7 +290,7 @@ class GuardAndSteerTest(unittest.TestCase):
             with (
                 patch("src.rag.engine.retrieve", return_value=[hit]),
                 patch("src.rag.engine.file_chunks", return_value=[hit]),
-                patch("src.rag.__main__.complete_chat", return_value=raw) as complete,
+                patch("src.rag.__main__.complete_chat", return_value=Completion(raw)) as complete,
             ):
                 turn = _chat_turn("How many women were followed?")
             self.assertEqual(complete.call_count, 1)
@@ -309,7 +309,7 @@ class GuardAndSteerTest(unittest.TestCase):
         with (
             patch("src.rag.engine.retrieve", return_value=[kept]),
             patch("src.rag.engine.file_chunks", return_value=[kept]),
-            patch("src.rag.__main__.complete_chat", return_value="The figure was **17**%."),
+            patch("src.rag.__main__.complete_chat", return_value=Completion("The figure was **17**%.")),
         ):
             shown = _chat_turn("What figure was reported?")
         self.assertIn("The figure was 17%.", shown.text)
@@ -330,7 +330,7 @@ class GuardAndSteerTest(unittest.TestCase):
 
         def complete(_system: str, user: str, **kwargs) -> str:
             seen["user"] = user
-            return "Cited fragment [1]."
+            return Completion("Cited fragment [1].")
 
         written: list[str] = []
         with (
@@ -427,7 +427,7 @@ class GuardAndSteerTest(unittest.TestCase):
         with (
             patch("src.rag.engine.retrieve", return_value=[hit]),
             patch("src.rag.engine.file_chunks", return_value=[hit]),
-            patch("src.rag.__main__.complete_chat", return_value="The figure was 17%."),
+            patch("src.rag.__main__.complete_chat", return_value=Completion("The figure was 17%.")),
         ):
             turn = _chat_turn("State a hypothesis about the figure.")
         self.assertIn(HYPOTHESIS_LABEL, turn.text)
@@ -441,7 +441,7 @@ class GuardAndSteerTest(unittest.TestCase):
         hit = Hit("c1", "a.pdf", "pdf", "p. 1", "unrelated catalog words", 0.1)
         with (
             patch("src.rag.engine.retrieve", return_value=[hit]),
-            patch("src.rag.__main__.complete_chat", return_value="Invented 12%.") as complete,
+            patch("src.rag.__main__.complete_chat", return_value=Completion("Invented 12%.")) as complete,
         ):
             turn = _chat_turn("zzzzqqq plumbers")
         self.assertEqual(complete.call_count, 0)
@@ -560,7 +560,7 @@ class MemoryTest(unittest.TestCase):
 
         def complete(_system: str, user: str, **kwargs) -> str:
             seen["user"] = user
-            return "The figure was 17% [1]. The other arm was 12%."
+            return Completion("The figure was 17% [1]. The other arm was 12%.")
 
         with (
             patch("src.rag.engine.retrieve", return_value=[hit]),
@@ -607,7 +607,7 @@ class MemoryTest(unittest.TestCase):
 
         def complete(_system: str, user: str, **kwargs) -> str:
             users.append(user)
-            return "The figure was 17% [2]."
+            return Completion("The figure was 17% [2].")
 
         recall = _Recall()
         with (
@@ -735,7 +735,7 @@ class MemoryTest(unittest.TestCase):
         def complete(system: str, user: str, **kwargs) -> str:
             seen["system"] = system
             seen["user"] = user
-            return "See REC-B and also REC-A in the note. The other arm was 12%."
+            return Completion("See REC-B and also REC-A in the note. The other arm was 12%.")
 
         with (
             patch("src.rag.investigate.load_findings", return_value=[]),
@@ -781,7 +781,7 @@ class MemoryTest(unittest.TestCase):
 
         def catalog(_system: str, user: str, **kwargs) -> str:
             catalog_users.append(user)
-            return "The figure was 17% [1]."
+            return Completion("The figure was 17% [1].")
 
         with (
             patch("src.rag.engine.retrieve", return_value=[hit]),
@@ -808,7 +808,7 @@ class MemoryTest(unittest.TestCase):
         with (
             patch("src.rag.engine.retrieve", return_value=[hit]),
             patch("src.rag.engine.file_chunks", return_value=[hit]),
-            patch("src.rag.__main__.complete_chat", return_value="The figure was 17% [1]."),
+            patch("src.rag.__main__.complete_chat", return_value=Completion("The figure was 17% [1].")),
         ):
             _chat_turn("State a hypothesis about the figure.", recall=recall)
         self.assertTrue(recall.turns[-1].answer.startswith(HYPOTHESIS_LABEL))

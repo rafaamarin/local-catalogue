@@ -8,8 +8,9 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
+from typing import Literal
 
 from src.rag.options import Options
 
@@ -59,6 +60,7 @@ class Earlier:
     answer: str
     cited: tuple[str, ...]
     hint: str = ""
+    kind: str = ""
 
 
 _LOC_PAGE_RE = re.compile(r"^(?:p\. (\d+)|page:(\d+))")
@@ -224,9 +226,11 @@ def earlier_block(turns: Sequence[Earlier] | None) -> str:
         return ""
     parts: list[str] = []
     for turn in turns:
-        cited = ", ".join(turn.cited)
+        verified = turn.kind in ("", "cited")
+        cited = ", ".join(turn.cited) if verified else ""
+        answer = turn.answer if verified else ""
         cited_line = f"Cited: {cited}" if cited else "Cited:"
-        parts.append(f"Question: {turn.question}\nAnswer: {turn.answer}\n{cited_line}")
+        parts.append(f"Question: {turn.question}\nAnswer: {answer}\n{cited_line}")
     return "Earlier:\n" + "\n\n".join(parts)
 
 
@@ -241,9 +245,9 @@ def fit_turns(turns: Sequence[Earlier], budget: int = THREAD_CAP) -> list[Earlie
             remaining -= size
         else:
             if not kept:
-                room = budget - len(earlier_block([Earlier(turn.question, "", turn.cited)]))
+                room = budget - len(earlier_block([replace(turn, answer="")]))
                 if room >= 0:
-                    kept.append(Earlier(turn.question, turn.answer[:room], turn.cited, turn.hint))
+                    kept.append(replace(turn, answer=turn.answer[:room]))
             break
     return kept[::-1]
 
@@ -386,37 +390,115 @@ def _sentences(text: str) -> list[str]:
     return [part.strip() for part in _SENTENCE_SPLIT.split(stripped) if part.strip()]
 
 
+_NUMBER_WORDS = dict(zip(
+    ("one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve"),
+    map(str, range(1, 13)), strict=True,
+))
+_QUANTITY = re.compile(
+    r"(?<![\w.,])([+-]?\d+(?:[.,]\d+)*|"
+    + "|".join(_NUMBER_WORDS)
+    + r")(?=\W|$)(?:[ -]*(?:(?:large|small|additional|approximately)\s+)?(%|[a-z]+))?",
+    re.I,
+)
+_NONUNITS = {"a", "an", "and", "at", "by", "for", "in", "is", "of", "on", "or", "the", "was",
+             "were", "with"}
+_LENGTH_NOTICE = "Writer stopped at its length limit."
+
+
+def _quantities(text: str) -> list[tuple[str, str]]:
+    from src.rag.ranking import terms
+
+    found = []
+    for match in _QUANTITY.finditer(text.casefold()):
+        number, unit = match.groups()
+        if unit in _NONUNITS:
+            unit = None
+        if not unit and number in _NUMBER_WORDS:
+            continue
+        normalized = ("%" if unit in ("percent", "%") else
+                      (terms(unit) or [unit])[0] if unit else "")
+        found.append((_NUMBER_WORDS.get(number, number), normalized))
+    return found
+
+
 def _sentence_ok(sentence: str, corpus: str) -> bool:
     bare = _TAG_RE.sub("", sentence)
     return all(re.search(r"(?<!\d)(?<!\d[.,])" + re.escape(claim) + r"(?!\d|[.,]\d)", corpus)
                for claim in _claims(bare))
 
 
-def guard_cited(text: str, readings: list[Reading], language: str) -> str:
-    """Check cited figures and recover literal quotes across PDF line breaks."""
+def _catalog_sentence_ok(sentence: str, sources: list[str]) -> bool:
+    from src.rag.engine import DOI_RE
+
+    bare = _TAG_RE.sub("", sentence)
+    literals = [m.group().rstrip(".") for m in DOI_RE.finditer(bare)]
+    literals.extend(m.group() for m in _RANGE_RE.finditer(bare))
+    quantities = _quantities(DOI_RE.sub("", bare))
+    available = [pair for source in sources for pair in _quantities(DOI_RE.sub("", source))]
+    return (all(any(literal in source for source in sources) for literal in literals)
+            and all((number, unit) in available if unit else any(n == number for n, _ in available)
+                    for number, unit in quantities))
+
+
+@dataclass(frozen=True)
+class Completion:
+    text: str
+    finish_reason: str | None = None
+
+    @property
+    def notices(self) -> tuple[str, ...]:
+        return (_LENGTH_NOTICE,) if self.finish_reason == "length" else ()
+
+
+ReplyKind = Literal["cited", "uncited", "mixed", "excerpt", "insufficient", "error", "legacy", "finding"]
+
+
+@dataclass(frozen=True)
+class Reply:
+    kind: ReplyKind
+    text: str
+    cited_slots: tuple[int, ...] = ()
+    notices: tuple[str, ...] = ()
+
+
+def guard_cited(text: str, readings: list[Reading], language: str) -> Reply:
+    """Keep valid attributions and label usable sentences with no citation."""
     from src.rag.engine import INSUFFICIENT
 
     sources = [re.sub(r"(?m)^\[(?:pdf|table|text|dataset)\] .*?$", "", r.text) for r in readings]
-    kept = []
-    notice = "Writer stopped at its length limit."
-    text, stopped, _ = text.partition(notice)
-    # A final trailing citation belongs to the preceding sentence, never a new one.
+    sources = [" ".join(source.split()) for source in sources]
+    cited, uncited, slots = [], [], {}
+    # A final trailing citation belongs to the preceding sentence.
     text = re.sub(r"([.!?])[ \t]+(\[\d+\])\s*\Z", r" \2\1", text)
     for sentence in _sentences(text):
-        ids = [int(tag[1:-1]) for tag in _TAG_RE.findall(sentence)]
-        if ids and all(1 <= n <= len(sources) for n in ids):
-            if re.search(r"\w", _TAG_RE.sub("", sentence)) and _sentence_ok(
-                sentence, "\n".join(sources[n-1] for n in ids)
-            ):
-                kept.append(sentence)
-        elif not ids:
-            quote = " ".join(sentence.rstrip(".!?").split())
-            for i, source in enumerate(sources, 1):
-                if quote and quote in " ".join(source.split()) and _sentence_ok(sentence, source):
-                    kept.append(f"{sentence} [{i}]")
-                    break
-    answer = " ".join(kept) or INSUFFICIENT[language]
-    return f"{answer}\n{notice}" if stopped else answer
+        tags = re.findall(r"\[[^\[\]\n]*\]", sentence)
+        bare = _TAG_RE.sub("", sentence)
+        if not re.search(r"\w", bare) or re.search(r"[\[\]]", bare):
+            continue
+        if tags:
+            ids = [int(tag[1:-1]) for tag in tags]
+            if all(1 <= n <= len(sources) for n in ids) and _catalog_sentence_ok(sentence, [sources[n-1] for n in ids]):
+                cited.append(sentence)
+                slots.update(dict.fromkeys(ids))
+            continue
+        if not _catalog_sentence_ok(sentence, sources):
+            continue
+        quote = " ".join(sentence.rstrip(".!?").split())
+        matching = next((i for i, source in enumerate(sources, 1) if quote in source), None)
+        if matching is None:
+            uncited.append(sentence)
+        else:
+            cited.append(f"{sentence} [{matching}]")
+            slots[matching] = None
+    if not cited and not uncited:
+        return Reply("excerpt", INSUFFICIENT[language])
+    body = " ".join(cited)
+    if uncited:
+        label = ("Borrador sin citas · compruébalo con los pasajes" if language == "es"
+                 else "Uncited draft · verify against the passages")
+        body = "\n\n".join(filter(None, (body, f"{label}\n{' '.join(uncited)}")))
+    kind = "mixed" if cited and uncited else "cited" if cited else "uncited"
+    return Reply(kind, body, tuple(slots))
 
 
 def _claims(text: str) -> list[str]:

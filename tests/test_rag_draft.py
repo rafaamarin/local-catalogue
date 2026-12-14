@@ -270,7 +270,7 @@ class RequestTest(unittest.TestCase):
                 patch("httpx.get") as get,
                 patch("httpx.post", return_value=response) as post,
             ):
-                self.assertEqual(complete_chat("system text", "user text"), "grounded")
+                self.assertEqual(complete_chat("system text", "user text").text, "grounded")
             turn.assert_not_called()
             get.assert_not_called()
             post.assert_called_once_with(
@@ -327,7 +327,7 @@ class RequestTest(unittest.TestCase):
                 patch("httpx.get", return_value=models) as get,
                 patch("httpx.post", return_value=response) as post,
             ):
-                self.assertEqual(complete_chat("system text", "user text"), "grounded")
+                self.assertEqual(complete_chat("system text", "user text").text, "grounded")
         turn.assert_not_called()
         get.assert_called_once_with("http://127.0.0.1:8080/v1/models", timeout=5)
         post.assert_called_once()
@@ -360,7 +360,7 @@ class RequestTest(unittest.TestCase):
                 patch("httpx.get", return_value=models) as get,
                 patch("httpx.post", return_value=response) as post,
             ):
-                self.assertEqual(complete_chat("system text", "user text"), "grounded")
+                self.assertEqual(complete_chat("system text", "user text").text, "grounded")
         get.assert_called_once_with("http://127.0.0.1:11434/v1/models", timeout=5)
         post.assert_called_once()
         self.assertEqual(post.call_args.args[0], chat)
