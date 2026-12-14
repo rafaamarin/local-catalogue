@@ -128,3 +128,18 @@ Run `bash scripts/mac_smoke.sh` on Apple Silicon for an isolated rebuild, the sa
 - `python -m unittest discover -s tests` ran 222 tests with the same 5 [notebook errors](DIAGNOSIS.md). Four require `sqlite_vec` and one requires `textual`. A worker separately logged a missing `mlx` import. `git diff --quiet main HEAD -- src/notebook` confirmed the notebook code is unchanged.
 - `python -c "import sys,src.rag.investigate,src.rag.reader;print({'torch','sentence_transformers'} & sys.modules.keys())"` printed `set()`.
 - Hard dev and heldout can share PDF pages. The current policy offers no automatic negative detection on a populated index. Validate any future semantic evidence check against new independent examples before enabling refusals. Evaluate grounded answers and visual understanding on the Mac separately.
+
+## Final verification (`0ff1138`)
+
+- `e15287a` keeps the shown reply in session history for every reply kind, so `/thread`, `/last` and `/history` agree after a restart. `0ff1138` binds counted nouns such as "four reaction wheels" to the same number in the source, while invented figures stay rejected. Details and terminal evidence are in [DEMO.md](DEMO.md).
+- `python -m unittest discover -s tests` ran 277 tests with one error, `test_bulk_ingest_calls_the_shipped_clear`, which needs `mlx`. `textual` and `sqlite-vec` were installed in the review box's venv, so the other four notebook errors no longer appear there.
+- Retrieval did not change. Env `RAG_EMBED_MODEL=google/embeddinggemma-2 HF_HUB_OFFLINE=1 PYTHONHASHSEED=42 OMP_NUM_THREADS=8`, command `python -m src.rag eval --set <set> --split <split> --k 5`:
+
+| Set | Split | Hit@1 | Hit@3 | Hit@5 | MRR |
+|---|---|---:|---:|---:|---:|
+| v1 | dev | 95.00% | 100% | 100% | 0.9750 |
+| v1 | heldout | 95.00% | 100% | 100% | 0.9708 |
+| hard | dev | 80.65% | 93.55% | 96.77% | 0.8790 |
+| hard | heldout | 87.10% | 93.55% | 93.55% | 0.9032 |
+
+- Still open, as listed in DEMO.md: follow-ups in some sessions retrieve unrelated pages, the comparison misses the Puerto Rico blackout page, and a never-asked question costs about 8 s on a cold process.
