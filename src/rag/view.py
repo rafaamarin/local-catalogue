@@ -41,11 +41,13 @@ def render_ask(
         width = max(40, int(width))
         lang = "es" if answer.language == "es" else "en"
         title, traces = ("Respuesta", "Trazas") if lang == "es" else ("Answer", "Traces")
-        grounded = supporting_hits(question, answer.hits)[:2] if answer.sufficient else []
+        grounded = answer.shown_hits if answer.shown_hits is not None else (
+            supporting_hits(question, answer.hits) if answer.sufficient else [])
+        grounded = grounded[:2]
 
         lines = _wrap(question.strip(), width)
-        if answer.decision == Decision.LOW:
-            lines.append(paint("warn", LOW_CONFIDENCE))
+        if answer.notice or answer.decision == Decision.LOW:
+            lines.extend(paint("warn", line) for line in (answer.notice or LOW_CONFIDENCE).splitlines())
         lines.append("")
         lines.extend(
             _box(

@@ -444,7 +444,7 @@ def _catalog_turn(
         fit_prompt,
         panel_and_support,
     )
-    from src.rag.engine import INSUFFICIENT, catalog_read, is_spanish, short_quote
+    from src.rag.engine import INSUFFICIENT, catalog_read, is_spanish, short_quote, warning_reason
     from src.rag.steer import HYPOTHESIS_LABEL, hypothesis_request
     from src.rag.theme import color_scope, paint
 
@@ -509,7 +509,7 @@ def _catalog_turn(
         for missing in missing_sides(evidence.clauses, readings):
             lines += f"\nMissing evidence for: {missing}"
         if evidence.low_confidence:
-            lines += "\n" + LOW_CONFIDENCE
+            lines += "\n" + (warning_reason(query, evidence.hits) or LOW_CONFIDENCE)
         for image in images:
             lines += f"\n  [{image.citation}] Image · p. {image.page}"
         for notice in prompt.notices:

@@ -79,10 +79,10 @@ class AgentTest(unittest.TestCase):
         ):
             answer = answer_question(question, k=1)
             retrieve.assert_called_once_with(question, k=3)
-            self.assertIn("Low confidence", render_ask(question, answer))
+            self.assertIn("Missing attribute evidence", render_ask(question, answer))
             turn = _chat_turn(question)
         writer.assert_called_once()
-        self.assertIn("Low confidence", turn.text)
+        self.assertIn("Missing attribute evidence", turn.text)
         self.assertIn("11 stars [1]", turn.text)
 
     def test_unrelated_results_remain_inspectable_without_fabricating_support(self):

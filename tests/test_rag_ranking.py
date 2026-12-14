@@ -33,6 +33,19 @@ class RankingTest(unittest.TestCase):
         self.assertIn("A caption.", parts[1][1])
         self.assertIn("Artist", parts[-1][1])
 
+    def test_paraphrased_ratio_with_both_operands_is_not_a_weak_match(self):
+        question = "What fraction of the machine's weight is the rotor?"
+        evidence = Hit("a", "file.pdf", "pdf", "p. 2",
+                       "The machine weighs 1,000 pounds and the rotor is 200 pounds.", .8)
+        self.assertEqual(decide(question, [evidence]), Decision.ANSWER)
+
+    def test_subject_match_does_not_prove_missing_attribute(self):
+        from src.rag.engine import warning_reason
+        question = "What alloy is used in the rotor of the mixer?"
+        evidence = Hit("a", "file.pdf", "pdf", "p. 2",
+                       "The mixer rotor weighs 45 pounds.", .79)
+        self.assertIn("Missing attribute evidence", warning_reason(question, [evidence]))
+
     def test_weak_evidence_warns_and_only_empty_results_abstain(self):
         weak = Hit("a", "file.pdf", "pdf", "p. 1", "[pdf] comet.pdf | p. 1\nother words", 0.62)
         strong = Hit("b", "b.pdf", "pdf", "p. 9", "comet orbit", 0.62)

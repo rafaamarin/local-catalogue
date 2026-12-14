@@ -28,7 +28,7 @@ from threading import RLock
 import duckdb
 from filelock import FileLock, Timeout
 
-from src.rag.ranking import BM25, Decision, fuse, terms
+from src.rag.ranking import BM25, Decision, fuse, page_key, terms
 
 ROOT = Path(__file__).resolve().parents[2]
 DATA_DIR = ROOT / "data"
@@ -156,6 +156,8 @@ class Answer:
     sufficient: bool
     language: str
     decision: Decision = Decision.ANSWER
+    notice: str = ""
+    shown_hits: list[Hit] | None = None
 
 
 def rel_path(path: Path) -> str:
@@ -1216,25 +1218,48 @@ def _bm25_hits(con: duckdb.DuckDBPyConnection, question: str,
     return [matches[key] for key in ids]
 
 
-def decide(question: str, ranked: list[Hit]) -> Decision:
-    """Only an empty search abstains. Wording gaps cannot prove absence."""
-    if not ranked:
-        return Decision.ABSTAIN
-    required, _ = query_needles(question)
-    if required and any(all(key in h.chunk_text for key in required) for h in ranked):
-        return Decision.ANSWER
-    tokens = terms(question)
-    words = {w for w in tokens if len(w) >= 4 and w not in _STOP}
-    top = ranked[:3]
-    bodies = [set(terms(h.chunk_text.partition("\n")[2] if h.chunk_text.startswith("[")
-                        else h.chunk_text)) for h in top]
-    coverage = max(len(words & body) for body in bodies) / max(1, len(words))
-    cosine = max(h.similarity for h in top)
-    if 0.8 * cosine + 0.2 * coverage < 0.55:
-        return Decision.LOW
+_RATIO = re.compile(r"\b(?:fraction|ratio|proportion|porcentaje|proporción)\b", re.I)
+_WEAK_NOTICE = "Low confidence · weak retrieval match."
+_ATTRIBUTE_NOTICE = "Missing attribute evidence · check the passages."
+_OPERAND_NOTICE = "Incomplete numerical evidence · check the required operands."
 
-    # A subject can precede an attribute. Flag a missing opening term
-    # without requiring the passage to use the question's literal wording.
+
+def _same_unit_operands(hits: list[Hit]) -> bool:
+    from src.rag.draft import _quantities
+
+    units: dict[str, set[str]] = {}
+    for hit in hits:
+        body = hit.chunk_text.partition("\n")[2] if hit.chunk_text.startswith("[") else hit.chunk_text
+        for number, unit in _quantities(body):
+            if unit:
+                units.setdefault(unit, set()).add(number)
+    return any(len(values) >= 2 for values in units.values())
+
+
+def warning_reason(question: str, ranked: list[Hit]) -> str:
+    """Separate a weak page match from a gap in the requested evidence."""
+    if not ranked:
+        return ""
+    required, _ = query_needles(question)
+    if required and any(all(key in hit.chunk_text for key in required) for hit in ranked):
+        return ""
+    tokens = terms(question)
+    words = {word for word in tokens if len(word) >= 4 and word not in _STOP}
+    top = ranked[:3]
+    bodies = [set(terms(hit.chunk_text.partition("\n")[2] if hit.chunk_text.startswith("[")
+                        else hit.chunk_text)) for hit in top]
+    coverage = max(len(words & body) for body in bodies) / max(1, len(words))
+    cosine = max(hit.similarity for hit in top)
+    if 0.8 * cosine + 0.2 * coverage < 0.55:
+        return _WEAK_NOTICE
+
+    if _RATIO.search(question):
+        return ""
+
+    # A separated top match with substantial term coverage can use paraphrases.
+    other = [hit.similarity for hit in top[1:] if page_key(hit) != page_key(top[0])]
+    if other and top[0].similarity >= 0.8 and top[0].similarity - max(other) >= 0.025 and coverage >= 0.3:
+        return ""
     if tokens and tokens[0] in {"what", "which"} and "and" not in tokens and question.count("?") <= 1:
         acronyms = {w.lower() for w in re.findall(r"\b[A-Z]{2,3}\b", question)}
         keys = [w for w in tokens if (w in words or w in acronyms)
@@ -1243,8 +1268,15 @@ def decide(question: str, ranked: list[Hit]) -> Decision:
         if keys and keys[0] in present:
             keys = keys[1:]
         if keys and keys[0] not in present:
-            return Decision.LOW
-    return Decision.ANSWER
+            return _ATTRIBUTE_NOTICE
+    return ""
+
+
+def decide(question: str, ranked: list[Hit]) -> Decision:
+    """Only an empty search abstains."""
+    if not ranked:
+        return Decision.ABSTAIN
+    return Decision.LOW if warning_reason(question, ranked) else Decision.ANSWER
 
 
 def lookup(question: str, k: int) -> tuple[list[Hit], Decision]:
@@ -1405,8 +1437,22 @@ def answer_question(question: str, k: int = 8) -> Answer:
     from src.rag.session import split_query
 
     search = split_query(question).search_text
-    hits, decision = lookup(search, k)
-    grounded = supporting_hits(search, hits)
+    with catalog_read() as catalog:
+        ranked = retrieve(search, k=max(k, 3))
+        decision = decide(search, ranked)
+        hits = ranked[:k]
+        grounded = supporting_hits(search, hits)
+        notice = warning_reason(search, ranked) if decision == Decision.LOW else ""
+        if _RATIO.search(search) and grounded and not _same_unit_operands(grounded):
+            notice = "\n".join(filter(None, (notice, _OPERAND_NOTICE)))
+        if _OPERAND_NOTICE in notice and catalog.db is not None:
+            anchor = grounded[0]
+            peers = [hit for hit in file_chunks(anchor.source_path)
+                     if hit.chunk_id != anchor.chunk_id and page_key(hit) == page_key(anchor)]
+            supporting = next((hit for hit in peers if _same_unit_operands([anchor, hit])), None)
+            if supporting:
+                grounded = [anchor, supporting]
+                notice = notice.replace(_OPERAND_NOTICE, "").rstrip()
     text = format_answer(search, hits, grounded)
     language = "es" if is_spanish(question) else "en"
-    return Answer(text=text, hits=hits, sufficient=bool(grounded), language=language, decision=decision)
+    return Answer(text, hits, bool(grounded), language, decision, notice, grounded)

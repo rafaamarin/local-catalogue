@@ -147,6 +147,8 @@ def metrics(rows: list[Observation], k: int) -> dict:
     result.update(
         n_unanswerable=unknown, n_abstained=rejected,
         n_low_confidence=sum(row.decision == Decision.LOW for row in rows),
+        n_warnings_on_gold_top=sum(row.decision == Decision.LOW and 1 in row.ranks for row in answerable),
+        n_warnings_on_negatives=sum(row.decision == Decision.LOW and row.case.doc is None for row in rows),
         abstention_precision=correct / rejected if rejected else None,
         abstention_recall=correct / unknown if unknown else None,
         abstention_f1=2 * correct / (rejected + unknown) if rejected + unknown else None,
