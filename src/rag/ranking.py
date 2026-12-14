@@ -5,10 +5,20 @@ import math
 import re
 from collections import Counter, defaultdict
 from dataclasses import dataclass
+from enum import StrEnum
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from src.rag.engine import Hit
+
+
+class Decision(StrEnum):
+    ANSWER = "answer"
+    LOW = "low_confidence"
+    ABSTAIN = "abstain"
+
+
+LOW_CONFIDENCE = "Low confidence · check the cited passages."
 
 
 def terms(text: str) -> list[str]:

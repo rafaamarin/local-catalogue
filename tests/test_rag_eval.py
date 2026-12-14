@@ -11,6 +11,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from src.rag import engine
+from src.rag.ranking import Decision
 from src.rag.__main__ import main
 from src.rag.evaluation import Case, Observation, load_cases, metrics, page_ranks
 
@@ -142,8 +143,8 @@ class AbstentionTest(unittest.TestCase):
     def test_wrong_rejection_counts_as_a_miss_even_with_a_matching_rank(self):
         rows = [
             Observation(CASE, (1, 2), 1, ()),
-            Observation(CASE, (1, 2), 1, (), abstained=True),
-            Observation(self.missing, (), 1, (), abstained=True),
+            Observation(CASE, (1, 2), 1, (), decision=Decision.ABSTAIN),
+            Observation(self.missing, (), 1, (), decision=Decision.ABSTAIN),
             Observation(self.missing, (), 1, ("wrong",)),
             Observation(self.missing, (), 1, ("wrong",)),
         ]
@@ -151,11 +152,28 @@ class AbstentionTest(unittest.TestCase):
         for key in ("hit@1", "hit@3", "hit@5", "mrr", "recall@5", "all_pages@5",
                     "abstention_precision", "false_abstain_rate"):
             self.assertEqual(result[key], 0.5, key)
+        self.assertTrue(all(v == 1 for v in result["ranking_only"].values()))
         self.assertEqual(result["abstention_recall"], 1/3)
         self.assertEqual(result["abstention_f1"], 0.4)
 
+    def test_rejected_ranking_stays_available_and_low_confidence_gets_credit(self):
+        from src.rag.evaluation import measure
+
+        with (
+            patch.object(engine, "retrieve", return_value=[hit("p. 7-9")]),
+            patch.object(engine, "decide", side_effect=[Decision.ABSTAIN, Decision.LOW]),
+        ):
+            rows = measure([CASE, CASE], 5)
+        self.assertEqual(rows[0].chunk_ids, ("chunk",))
+        self.assertEqual(rows[0].ranks, (1, 1))
+        result = metrics(rows, 5)
+        self.assertEqual(result["ranking_only"]["hit@1"], 1)
+        self.assertEqual(result["hit@1"], 0.5)
+        self.assertEqual(result["n_low_confidence"], 1)
+        self.assertEqual(result["n_abstained"], 1)
+
     def test_undefined_denominators_are_null(self):
-        unknown = metrics([Observation(self.missing, (), 1, (), True)], 5)
+        unknown = metrics([Observation(self.missing, (), 1, (), Decision.ABSTAIN)], 5)
         self.assertIsNone(unknown["mrr"])
         self.assertIsNone(unknown["all_pages@5"])
         self.assertIsNone(unknown["false_abstain_rate"])
@@ -193,4 +211,6 @@ class AbstentionTest(unittest.TestCase):
             self.assertTrue(report["queries"][1]["abstained"])
             self.assertEqual(report["overall"]["hit@1"], 1)
             self.assertEqual(report["overall"]["abstention_f1"], 1)
-            self.assertIn("false_abstain_rate", out.getvalue())
+            self.assertEqual(report["queries"][1]["decision"], "abstain")
+            for label in ("ranking only", "end-to-end", "false_abstain_rate"):
+                self.assertIn(label, out.getvalue())

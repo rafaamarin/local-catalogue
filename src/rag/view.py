@@ -13,6 +13,7 @@ from pathlib import Path
 
 from src.rag.cite import catalog_target, osc8
 from src.rag.engine import CLOSING, INSUFFICIENT, Answer, Hit, short_quote, supporting_hits
+from src.rag.ranking import Decision, LOW_CONFIDENCE
 from src.rag.theme import color_scope, links_enabled, paint, visible_width
 
 BAR_WIDTH = 10
@@ -43,6 +44,8 @@ def render_ask(
         grounded = supporting_hits(question, answer.hits)[:2] if answer.sufficient else []
 
         lines = _wrap(question.strip(), width)
+        if answer.decision == Decision.LOW:
+            lines.append(paint("warn", LOW_CONFIDENCE))
         lines.append("")
         lines.extend(
             _box(

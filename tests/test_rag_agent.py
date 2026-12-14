@@ -35,6 +35,24 @@ class AgentTest(unittest.TestCase):
         self.assertEqual([t.locator for t in turn.traces], ["p. 1", "p. 9"])
         self.assertIn("Beta counts 22 stars [2].", turn.text)
 
+    def test_partial_match_warns_in_ask_and_chat_without_blocking_the_writer(self):
+        from src.rag.engine import answer_question
+        from src.rag.view import render_ask
+
+        question = "What total does Alpha count?"
+        with (
+            patch("src.rag.engine.retrieve", return_value=[self.alpha]) as retrieve,
+            patch("src.rag.engine.file_chunks", return_value=[self.alpha]),
+            patch("src.rag.__main__.complete_chat", return_value="Alpha counts 11 stars [1].") as writer,
+        ):
+            answer = answer_question(question, k=1)
+            retrieve.assert_called_once_with(question, k=3)
+            self.assertIn("Low confidence", render_ask(question, answer))
+            turn = _chat_turn(question)
+        writer.assert_called_once()
+        self.assertIn("Low confidence", turn.text)
+        self.assertIn("11 stars [1]", turn.text)
+
     def test_already_covered_search_is_idempotent(self):
         with (
             patch("src.rag.engine.retrieve", return_value=[self.alpha, self.beta]) as search,

@@ -19,7 +19,7 @@ from pathlib import Path
 
 import duckdb
 
-from src.rag.ranking import BM25, fuse, terms
+from src.rag.ranking import BM25, Decision, fuse, terms
 
 ROOT = Path(__file__).resolve().parents[2]
 DATA_DIR = ROOT / "data"
@@ -139,6 +139,7 @@ class Answer:
     hits: list[Hit]
     sufficient: bool
     language: str
+    decision: Decision = Decision.ANSWER
 
 
 def rel_path(path: Path) -> str:
@@ -912,31 +913,52 @@ def _lexicon(con: duckdb.DuckDBPyConnection) -> BM25:
     return _LEXICON[1]
 
 
-def should_abstain(question: str, candidates: list[Hit]) -> bool:
-    """Conservative evidence floor for the first three distinct fused results."""
-    if not candidates:
-        return True
+def decide(question: str, ranked: list[Hit], *, min_gap: int = 3,
+           strong_match: float = 0.80) -> Decision:
+    """Assess the evidence without changing its order or discarding candidates."""
+    if not ranked:
+        return Decision.ABSTAIN
+    required, _ = query_needles(question)
+    if required and any(all(key in h.chunk_text for key in required) for h in ranked):
+        return Decision.ANSWER
     tokens = terms(question)
     words = {w for w in tokens if len(w) >= 4 and w not in _STOP}
-    top = candidates[:3]
+    top = ranked[:3]
     bodies = [set(terms(h.chunk_text.partition("\n")[2] if h.chunk_text.startswith("[")
                         else h.chunk_text)) for h in top]
     coverage = max(len(words & body) for body in bodies) / max(1, len(words))
     cosine = max(h.similarity for h in top)
     if 0.8 * cosine + 0.2 * coverage < 0.55:
-        return True
+        return Decision.ABSTAIN
 
-    # A direct question can match a subject closely without mentioning the
-    # requested property anywhere. Avoid applying this to compound questions.
+    # A known subject can precede a missing attribute. Count only the opening
+    # run of unsupported content words, not arbitrary omissions later in prose.
     if tokens and tokens[0] in {"what", "which"} and "and" not in tokens and question.count("?") <= 1:
-        keys = [w for w in tokens[1:] if len(w) >= 3 and w not in _STOP]
-        focus, subject = set(keys[:2]), set(keys[2:])
-        if len(focus) == 2 and all(focus.isdisjoint(body) for body in bodies):
-            return any(len(subject & body) >= 3 for body in bodies)
-    return False
+        acronyms = {w.lower() for w in re.findall(r"\b[A-Z]{2,3}\b", question)}
+        keys = [w for w in tokens if (w in words or w in acronyms)
+                and w not in {"could", "would", "should", "does", "will"}]
+        present = set.union(*bodies)
+        if keys and keys[0] in present:
+            keys = keys[1:]
+        gap = next((i for i, w in enumerate(keys) if w in present), len(keys))
+        # Spare strong semantic matches and partial paraphrases. Only decline
+        # when a single passage also supports the subject of the question.
+        if gap >= min_gap and cosine < strong_match and any(len(set(keys) & b) >= 3 for b in bodies):
+            return Decision.ABSTAIN
+        if gap:
+            return Decision.LOW
+    return Decision.ANSWER
+
+
+def lookup(question: str, k: int) -> tuple[list[Hit], Decision]:
+    """Apply the terminal policy after ranking, even for a one-hit display."""
+    ranked = retrieve(question, k=max(k, 3))
+    decision = decide(question, ranked)
+    return ([] if decision == Decision.ABSTAIN else ranked[:k]), decision
 
 
 def retrieve(question: str, k: int = 8) -> list[Hit]:
+    """Return the raw ranking. The caller decides whether to answer."""
     if not DB_PATH.exists():
         raise FileNotFoundError("No index yet. Run: python -m src.rag index")
     k = max(1, k)
@@ -968,9 +990,6 @@ def retrieve(question: str, k: int = 8) -> list[Hit]:
             return sum(phrase in body for phrase in phrases)
 
         candidates[:3] = sorted(candidates[:3], key=matched, reverse=True)
-    # Exact identifier matches remain useful even when the wording is unrelated.
-    if not (required and exact) and should_abstain(question, candidates):
-        return []
     return candidates[:k]
 
 
@@ -1091,8 +1110,8 @@ def format_answer(question: str, hits: list[Hit], grounded: list[Hit]) -> str:
 
 
 def answer_question(question: str, k: int = 8) -> Answer:
-    hits = retrieve(question, k=k)
+    hits, decision = lookup(question, k)
     grounded = supporting_hits(question, hits)
     text = format_answer(question, hits, grounded)
     language = "es" if is_spanish(question) else "en"
-    return Answer(text=text, hits=hits, sufficient=bool(grounded), language=language)
+    return Answer(text=text, hits=hits, sufficient=bool(grounded), language=language, decision=decision)

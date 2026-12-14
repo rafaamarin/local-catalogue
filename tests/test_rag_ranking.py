@@ -1,8 +1,8 @@
 import unittest
 
 from src.rag.chunks import layout_chunks
-from src.rag.engine import Hit
-from src.rag.ranking import BM25, fuse
+from src.rag.engine import Hit, decide
+from src.rag.ranking import BM25, Decision, fuse
 
 
 def hit(key, source, locator):
@@ -34,26 +34,27 @@ class RankingTest(unittest.TestCase):
         self.assertIn("Artist", parts[-1][1])
 
     def test_abstention_uses_evidence_without_source_headers(self):
-        from src.rag.engine import should_abstain
-
         weak = Hit("a", "file.pdf", "pdf", "p. 1", "[pdf] comet.pdf | p. 1\nother words", 0.62)
         strong = Hit("b", "b.pdf", "pdf", "p. 9", "comet orbit", 0.62)
-        self.assertTrue(should_abstain("Comet orbit", []))
-        self.assertTrue(should_abstain("Comet orbit", [weak]))
-        self.assertFalse(should_abstain("Comet orbit", [weak, strong]))
+        self.assertEqual(decide("Comet orbit", []), Decision.ABSTAIN)
+        self.assertEqual(decide("Comet orbit", [weak]), Decision.ABSTAIN)
+        self.assertEqual(decide("Comet orbit", [weak, strong]), Decision.ANSWER)
 
     def test_related_topic_without_the_requested_property(self):
-        from src.rag.engine import should_abstain
+        question = "What annual operating revenue did Northern Rail report last year?"
+        subject = Hit("s", "note", "text", "lines:1-2", "Northern Rail report last year.", 0.75)
+        fact = Hit("f", "note", "text", "lines:3-4", "Annual operating revenue doubled.", 0.78)
+        self.assertEqual(decide(question, [subject]), Decision.ABSTAIN)
+        self.assertEqual(decide(question, [subject, fact]), Decision.ANSWER)
+        self.assertEqual(decide("Compare Northern Rail and Southern Rail.", [subject]), Decision.ANSWER)
+        self.assertEqual(decide(question.replace("operating ", ""), [subject]), Decision.LOW)
 
-        question = "What annual revenue did Northern Rail report last year?"
-        subject = Hit("s", "note", "text", "lines:1-2", "Northern Rail report last year.", 0.88)
-        fact = Hit("f", "note", "text", "lines:3-4", "Annual revenue doubled.", 0.78)
-        self.assertTrue(should_abstain(question, [subject]))
-        self.assertFalse(should_abstain(question, [subject, fact]))
-        self.assertFalse(should_abstain("Compare Northern Rail and Southern Rail.", [subject]))
+    def test_semantic_match_protects_a_paraphrase_with_three_missing_terms(self):
+        question = "What annual operating revenue did Northern Rail report last year?"
+        fact = Hit("f", "note", "text", "p. 1", "Northern Rail report last year. Sales rose.", 0.83)
+        self.assertEqual(decide(question, [fact]), Decision.LOW)
 
     def test_low_word_overlap_alone_does_not_discard_an_image_caption(self):
-        from src.rag.engine import should_abstain
-
         graphic = Hit("p", "a.pdf", "pdf", "p. 8", "Clouds above a city.", 0.68)
-        self.assertFalse(should_abstain("In the illustration which city belongs below the label?", [graphic]))
+        self.assertEqual(decide("In the illustration which city belongs below the label?", [graphic]),
+                         Decision.ANSWER)

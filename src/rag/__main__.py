@@ -318,6 +318,7 @@ def _catalog_turn(
     emit=None,
 ):
     from src.rag.agent import Step, gather
+    from src.rag.ranking import LOW_CONFIDENCE
     from src.rag.chat import explanation_text, trace_lines
     from src.rag.draft import (
         READING,
@@ -368,6 +369,8 @@ def _catalog_turn(
         for trace, reading in zip(traces, readings):
             trace.text, trace.locator = reading.text, reading.span
         lines = trace_lines(traces)
+        if evidence.low_confidence:
+            lines += "\n" + LOW_CONFIDENCE
         for image in images:
             lines += f"\n  [{image.citation}] Image · p. {image.page}"
         if prompt.truncated:

@@ -10,7 +10,7 @@ from typing import Literal
 from src.rag import engine
 from src.rag.draft import Reading, catalog_readings
 from src.rag.options import Options
-from src.rag.ranking import page_key, terms
+from src.rag.ranking import Decision, page_key, terms
 
 
 @dataclass(frozen=True)
@@ -24,6 +24,7 @@ class Evidence:
     hits: list[engine.Hit]
     anchors: list[engine.Hit]
     readings: list[Reading]
+    low_confidence: bool
 
 
 def plan(question: str) -> list[str]:
@@ -56,11 +57,12 @@ def gather(question: str, limits: Options, emit: Callable[[Step], None],
     hits = {}
     chosen = {}
     readings = []
+    low_confidence = False
     for i, query in enumerate(queries):
         if i and _covered(query, readings):
             continue
         emit(Step("retrieve", "catalog" if not i else "missing evidence"))
-        found = engine.retrieve(query, k=limits.k)
+        found, decision = engine.lookup(query, limits.k)
         hits.update((h.chunk_id, h) for h in found)
         accepted = engine.supporting_hits(query, found)
         if i:
@@ -77,7 +79,8 @@ def gather(question: str, limits: Options, emit: Callable[[Step], None],
         passages = catalog_readings(list(proposed.values()), load, limits.evidence_chars)
         if i and not _covered(query, passages):
             continue
+        low_confidence |= decision == Decision.LOW
         chosen, readings = proposed, passages
     if not chosen:
         emit(Step("stop", "no supporting passage"))
-    return Evidence(list(hits.values()), list(chosen.values()), readings)
+    return Evidence(list(hits.values()), list(chosen.values()), readings, low_confidence)

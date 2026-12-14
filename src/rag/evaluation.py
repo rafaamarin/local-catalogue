@@ -15,6 +15,7 @@ from pathlib import Path
 
 from src.rag import engine
 from src.rag.draft import Earlier
+from src.rag.ranking import Decision
 from src.rag.session import resolve, source_hint
 
 
@@ -40,7 +41,11 @@ class Observation:
     ranks: tuple[int | None, ...]
     latency_ms: float
     chunk_ids: tuple[str, ...]
-    abstained: bool = False
+    decision: Decision = Decision.ANSWER
+
+    @property
+    def abstained(self) -> bool:
+        return self.decision == Decision.ABSTAIN
 
 
 def _items(path: Path, followups: bool):
@@ -113,35 +118,35 @@ def page_ranks(case: Case, hits: list[engine.Hit]) -> tuple[int | None, ...]:
     return tuple(found.get(page) for page in case.gold_pages)
 
 
-def metrics(rows: list[Observation], k: int) -> dict:
-    """Macro averages over questions. MRR and page recall are truncated at k."""
-    # Rank only answerable items. A rejected answerable item earns no credit.
-    answerable = [row for row in rows if row.case.doc is not None]
-    first = [math.inf if row.abstained else min(
-        (rank for rank in row.ranks if rank is not None), default=math.inf
-    ) for row in answerable]
-    latencies = sorted(row.latency_ms for row in rows)
-    n = len(answerable)
-    result: dict[str, float | int | None] = {"n": len(rows)}
+def _page_metrics(ranks: list[tuple[int | None, ...]], k: int) -> dict:
+    """One tuple per answerable question. A withheld ranking has no hits."""
+    n = len(ranks)
+    first = [min((r for r in pages if r is not None), default=math.inf) for pages in ranks]
+    result = {}
     for cutoff in sorted({1, 3, 5, k}):
         result[f"hit@{cutoff}"] = sum(rank <= cutoff for rank in first) / n if n else None
     result["mrr"] = sum(1 / rank for rank in first if rank <= k) / n if n else None
-    result[f"recall@{k}"] = sum(
-        sum(rank is not None and rank <= k for rank in row.ranks) / len(row.case.gold_pages)
-        for row in answerable if not row.abstained
-    ) / n if n else None
+    recalls = [sum(r is not None and r <= k for r in pages) / len(pages) for pages in ranks]
+    result[f"recall@{k}"] = sum(recalls) / n if n else None
+    result[f"all_pages@{k}"] = recalls.count(1) / n if n else None
+    return result
 
-    result[f"all_pages@{k}"] = sum(
-        all(rank is not None and rank <= k for rank in row.ranks)
-        for row in answerable if not row.abstained
-    ) / n if n else None
 
+def metrics(rows: list[Observation], k: int) -> dict:
+    """Keep end-to-end fields at the top level for earlier report consumers."""
+    answerable = [row for row in rows if row.case.doc is not None]
+    n = len(answerable)
+    latencies = sorted(row.latency_ms for row in rows)
+    raw = [row.ranks for row in answerable]
+    served = [(None,) * len(row.ranks) if row.abstained else row.ranks for row in answerable]
+    result = {"n": len(rows), **_page_metrics(served, k), "ranking_only": _page_metrics(raw, k)}
     rejected = sum(row.abstained for row in rows)
     false = sum(row.abstained for row in answerable)
     correct = rejected - false
     unknown = len(rows) - n
     result.update(
         n_unanswerable=unknown, n_abstained=rejected,
+        n_low_confidence=sum(row.decision == Decision.LOW for row in rows),
         abstention_precision=correct / rejected if rejected else None,
         abstention_recall=correct / unknown if unknown else None,
         abstention_f1=2 * correct / (rejected + unknown) if rejected + unknown else None,
@@ -181,16 +186,16 @@ def measure(cases: list[Case], k: int, followups: str | None = None) -> list[Obs
                     query = resolve(query, history)
                 elif followups == "legacy" and history and len(engine.content_tokens(query)) < 4:
                     query = f"{history[-1].question} {query}"
-                hits = engine.retrieve(query, k=depth)
+                hits = engine.retrieve(query, k=depth)[:depth]  # pinned hits can exceed k
+                decision = engine.decide(query, hits)
                 ms = (time.perf_counter() - start) * 1000
-                hits = hits[:depth]  # pinned hits can exceed k
                 if followups:
                     # Simulate a citation from the top prediction. Never expose references.
-                    hint = source_hint(hits[0]) if hits else ""
+                    hint = source_hint(hits[0]) if hits and decision != Decision.ABSTAIN else ""
                     history.append(Earlier(case.question, "", (), hint))
                     if case.turn == 1:
                         continue
-                rows.append(Observation(case, page_ranks(case, hits), ms, tuple(h.chunk_id for h in hits), not hits))
+                rows.append(Observation(case, page_ranks(case, hits), ms, tuple(h.chunk_id for h in hits), decision))
         finally:
             engine.INDEX_DIR, engine._QUERY_MEMORY = original
     return rows
@@ -227,6 +232,7 @@ def run_eval(path: Path, split: str, k: int, label: str | None, followups: str |
             {
                 "id": row.case.id,
                 "gold_page_ranks": row.ranks,
+                "decision": row.decision,
                 "abstained": row.abstained,
                 "needs_image": row.case.needs_image,
                 "overlap": row.case.overlap,
@@ -236,6 +242,8 @@ def run_eval(path: Path, split: str, k: int, label: str | None, followups: str |
             for row in rows
         ],
     }
+    if any(row.case.needs_image for row in rows):
+        report["needs_image"] = metrics([row for row in rows if row.case.needs_image], k)
     if split == "all":
         report["by_split"] = breakdown(rows, k, "split")
     if followups:
@@ -246,21 +254,23 @@ def run_eval(path: Path, split: str, k: int, label: str | None, followups: str |
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     print(f"{path.name} · {split} · MRR at {k} · latency in ms")
-    columns = list(report["overall"])[1:]
-    print(f"{'group':<32} {'n':>5}", *(f"{key:>10}" for key in columns))
-
-    def show(name: str, group: dict) -> None:
-        values = []
-        for key in columns:
-            value = group[key]
-            cell = "-" if value is None else (str(value) if key.startswith("n_") else f"{value:.4f}")
-            values.append(cell.rjust(max(10, len(key))))
-        print(f"{name:<32} {group['n']:5}", *values)
-
-    show("overall", report["overall"])
+    groups = [("overall", report["overall"])]
+    if "needs_image" in report:
+        groups.append(("needs_image", report["needs_image"]))
     for section in ("by_split", "by_doc", "by_type"):
-        if section in report:
-            print(section)
-            for name, group in report[section].items():
-                show(name, group)
+        groups.extend(report.get(section, {}).items())
+
+    page_keys = list(report["overall"]["ranking_only"])
+    other_keys = [key for key in report["overall"] if key not in page_keys + ["ranking_only", "n"]]
+    for title, columns in (("ranking only", page_keys), ("end-to-end", page_keys),
+                           ("decision and latency", other_keys)):
+        print(f"{title:<32} {'n':>5}", *(f"{key:>10}" for key in columns))
+        for name, group in groups:
+            values = []
+            data = group["ranking_only"] if title == "ranking only" else group
+            for key in columns:
+                value = data[key]
+                cell = "-" if value is None else (str(value) if key.startswith("n_") else f"{value:.4f}")
+                values.append(cell.rjust(max(10, len(key))))
+            print(f"{name:<32} {group['n']:5}", *values)
     print(f"Wrote {output}")
