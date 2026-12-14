@@ -27,6 +27,47 @@ def _trace(label: str) -> Trace:
     return Trace(text=f"full {label}", source=f"{label}.pdf", locator="p. 1")
 
 
+class SessionNavigationTest(unittest.TestCase):
+    def test_failed_resume_preserves_active_session(self):
+        import tempfile
+        from pathlib import Path
+        from src.rag.session import Session
+
+        with tempfile.TemporaryDirectory() as tmp:
+            session = Session(Path(tmp) / "db", "active")
+            with self.assertRaisesRegex(ValueError, "No local session"):
+                session.resume("absent")
+            self.assertEqual(session.name, "active")
+
+    def test_history_pages_past_zero_prompt_budget(self):
+        import tempfile
+        from pathlib import Path
+        from src.rag.draft import Earlier
+        from src.rag.session import Session
+
+        with tempfile.TemporaryDirectory() as tmp:
+            session = Session(Path(tmp) / "db", "active", 0)
+            for i in range(13):
+                session.remember(Earlier(f"question {i}", f"answer {i}", ()))
+            self.assertEqual(session.turns, [])
+            page = session.history(limit=10)
+            self.assertEqual(page[0][1].answer, "answer 12")
+            rest = session.history(before=page[-1][0], limit=10)
+            self.assertEqual([turn.answer for _, turn in rest], ["answer 2", "answer 1", "answer 0"])
+
+    def test_switch_does_not_leak_previous_traces(self):
+        output = []
+        initial = [Trace("original private text", "old", "p. 1")]
+        run_chat(["/resume other", "/open 1", "/last"], output.append, ask=self.fail,
+                 sources=self.fail, reindex=self.fail, initial_traces=initial,
+                 resume=lambda name: Turn(f"Resumed {name}", []),
+                 last=lambda: Turn("No committed turns.", []))
+        text = "".join(output)
+        self.assertIn("Resumed other", text)
+        self.assertNotIn("original private text", text)
+        self.assertIn("No committed turns", text)
+
+
 class WarmSearchTest(unittest.TestCase):
     def test_search_only_loads_once_for_distinct_questions(self):
         from src.rag.__main__ import _interactive_chat
@@ -434,7 +475,7 @@ class OpenFileTest(unittest.TestCase):
         self.assertIn("/thread    show the current prompt window", HELP)
         self.assertEqual(
             BANNER,
-            "catalog · /sessions /new /open N /thread /help /quit\n",
+            "catalog · /help /quit\n",
         )
         self.assertIn(
             "/thread prints the turns this session still holds and does not call the model.",

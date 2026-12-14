@@ -290,7 +290,7 @@ class Session:
             with closing(sqlite3.connect(path, timeout=_TIMEOUT)) as db:
                 migrate(db, path)
         with self._connect() as db:
-            db.execute("INSERT OR IGNORE INTO sessions VALUES (?)", (self.name,))
+            self.resumed = db.execute("INSERT OR IGNORE INTO sessions VALUES (?)", (self.name,)).rowcount == 0
         self.refresh()
 
     def _head(self, db) -> int:
@@ -318,28 +318,54 @@ class Session:
                 self._warned.add(row_id)
         return Earlier(question, answer, cited, hint if kind == "cited" else "", kind, refs, snapshot, search_text)
 
-    def latest(self) -> Earlier | None:
+    def history(self, before: int | None = None, limit: int = 10) -> list[tuple[int, Earlier]]:
+        if before is not None and not 0 < before <= 2**63 - 1:
+            raise ValueError("Use a positive turn ID with /history.")
         with self._connect() as db:
-            row = db.execute(self._SELECT + " WHERE session=? ORDER BY id DESC LIMIT 1",
-                             (self.name,)).fetchone()
-        return self._turn(row) if row else None
+            rows = db.execute(self._SELECT + """ WHERE session=? AND (? IS NULL OR id<?)
+                                                ORDER BY id DESC LIMIT ?""",
+                              (self.name, before, before, limit)).fetchall()
+        return [(row[0], self._turn(row)) for row in rows]
+
+    def latest(self) -> Earlier | None:
+        page = self.history(limit=1)
+        return page[0][1] if page else None
+
+    def _window(self, db, name: str) -> list[Earlier]:
+        turns = []
+        if self.budget > 0:
+            rows = db.execute(self._SELECT + " WHERE session=? ORDER BY id DESC", (name,))
+            size = 0
+            for row in rows:
+                turn = self._turn(row)
+                turns.append(turn)
+                size += len(turn.question) + len(turn.answer)
+                if size >= self.budget:
+                    break
+        return fit_turns(turns[::-1], self.budget)
 
     def refresh(self) -> int:
         with self._connect() as db:
             db.execute("BEGIN")
             head = self._head(db)
-            turns = []
-            if self.budget > 0:
-                rows = db.execute(self._SELECT + " WHERE session=? ORDER BY id DESC", (self.name,))
-                size = 0
-                for row in rows:
-                    turn = self._turn(row)
-                    turns.append(turn)
-                    size += len(turn.question) + len(turn.answer)
-                    if size >= self.budget:
-                        break
-        self.turns = fit_turns(turns[::-1], self.budget)
+            self.turns = self._window(db, self.name)
         return head
+
+    def resume(self, name: str) -> str:
+        self._validate(name)
+        with self._connect() as db:
+            db.execute("BEGIN")
+            if not db.execute("SELECT 1 FROM sessions WHERE name=?", (name,)).fetchone():
+                raise ValueError(f"No local session named {name}.")
+            turns = self._window(db, name)
+            count = db.execute("SELECT count(*) FROM turns WHERE session=?", (name,)).fetchone()[0]
+        self.name, self.turns, self.resumed = name, turns, True
+        return f"Resumed {name} · {count} turns"
+
+    def banner(self) -> str:
+        with self._connect() as db:
+            count = db.execute("SELECT count(*) FROM turns WHERE session=?", (self.name,)).fetchone()[0]
+        return f"{'Resumed' if self.resumed else 'New session'} {self.name} · {count} turns"
 
     def begin(self) -> Request:
         return Request(self.name, self.refresh(), uuid.uuid4().hex)
@@ -386,7 +412,7 @@ class Session:
                 db.execute("INSERT INTO sessions VALUES (?)", (name,))
             except sqlite3.IntegrityError:
                 raise ValueError(f"Session exists. Resume with chat --session {name}") from None
-        self.name, self.turns = name, []
+        self.name, self.turns, self.resumed = name, [], False
         return f"Session · {name}"
 
     def listing(self) -> str:

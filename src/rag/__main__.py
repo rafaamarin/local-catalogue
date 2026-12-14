@@ -239,7 +239,7 @@ def _interactive_chat(name: str | None, limits: Options, *, search_only: bool = 
     import importlib.util
     import sys
 
-    from src.rag.chat import Turn, format_sources, run_chat
+    from src.rag.chat import Turn, format_sources, run_chat, trace_lines
     from src.rag.theme import set_enabled, terminal_color
 
     if importlib.util.find_spec("transformers") is None:
@@ -290,7 +290,34 @@ def _interactive_chat(name: str | None, limits: Options, *, search_only: bool = 
         if search_only:
             return run_chat(lines(), write, ask=search, search=search, sources=sources, reindex=reindex)
         recall = Session(root / "rag_index/sessions.sqlite3", name, limits.history_chars)
-        write(f"Session · {recall.name}\n")
+        write(recall.banner() + "\n")
+
+        def resume(name: str):
+            banner = recall.resume(name)
+            return Turn(banner, _saved_traces(recall.latest(), root))
+
+        def last():
+            turn = recall.latest()
+            if turn is None:
+                return Turn("No committed turns.", [])
+            traces = _saved_traces(turn, root)
+            return Turn("\n".join(filter(None, (f"Question: {turn.question}", turn.answer,
+                                                 trace_lines(traces)))), traces)
+
+        def history(before: int | None):
+            rows = recall.history(before=before)
+            if not rows:
+                return "No committed turns on this page."
+            bodies = [f"Turn {turn_id} · {turn.kind}\nQuestion: {turn.question}\n{turn.answer}"
+                      for turn_id, turn in rows]
+            if len(rows) == 10:
+                bodies.append(f"Older turns: /history {rows[-1][0]}")
+            return "\n\n".join(bodies)
+
+        def thread():
+            recall.refresh()
+            return thread_text(recall.turns)
+
         return run_chat(
             lines(),
             write,
@@ -300,10 +327,11 @@ def _interactive_chat(name: str | None, limits: Options, *, search_only: bool = 
             sources=sources,
             reindex=reindex,
             opener=_open_target,
-            thread=lambda: thread_text(recall.turns),
+            thread=thread,
             sessions=recall.listing,
             new=recall.new,
             initial_traces=_saved_traces(recall.latest(), root),
+            resume=resume, last=last, history=history,
             revalidate=lambda trace: _revalidate_trace(trace, root),
         )
     finally:

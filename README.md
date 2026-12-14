@@ -162,9 +162,9 @@ For a trusted multimodal writer, try `python -m src.rag draft --images 1 "What d
 
 ## Local sessions
 
-Run `python -m src.rag chat --session research` to start or resume a named conversation. Without a name, chat prints a new ID. Use `/open N` to print the supplied passage and open the file with your desktop handler. Use `/sessions` to list IDs and counts, `/new [NAME]` to start another, `/thread` to inspect the current prompt window and `/help` for other commands.
+Run `python -m src.rag chat --session research` to start or resume a named conversation. Without a name, chat prints a new ID. Use `/open N` to print the supplied passage and open the file with your desktop handler. Use `/sessions` to list IDs and counts, `/new [NAME]` to start another, `/resume NAME` to switch, `/last` to revisit the latest reply and its sources, and `/history [before-id]` to page through the full transcript. `/thread` shows the current prompt window.
 
-Full questions, responses, citation IDs and short source excerpts persist as local plaintext in `rag_index/sessions.sqlite3`. Keep that directory private. A separate 12,000-character window selects recent turns for the writer. Set `RAG_HISTORY_CHARS` or `--history-chars` to adjust it. Zero excludes history from the prompt and resolution, while keeping the transcript on disk. Follow-ups reuse the topic question and an excerpt from the latest cited source. Earlier answers cannot supply numeric evidence.
+Full questions, responses, accepted citation IDs and the exact supplied passages persist as local plaintext in `rag_index/sessions.sqlite3`. Keep that directory private. A separate 12,000-character window selects recent turns for the writer. Set `RAG_HISTORY_CHARS` or `--history-chars` to adjust it. Zero excludes history from the prompt and resolution, while keeping the transcript on disk. Follow-ups search for the new attribute using the latest useful topic. Earlier answers cannot supply numeric evidence. After a reindex, `/open` keeps the saved passage visible and removes its live link if the file or anchor cannot be verified. Use `chat --backup-to PATH` and `chat --restore-from PATH` for offline backups. Close other chats before restoring.
 
 `check` indexes `data-example/` in a temporary directory. `investigate` and `read` filter a findings table under `data/processed/`. That table is not in the clone.
 

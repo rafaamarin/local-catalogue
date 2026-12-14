@@ -22,13 +22,16 @@ HELP = (
     "/open N    open trace N and print the cited passage\n"
     "/thread    show the current prompt window\n"
     "/sessions  list local conversations\n"
+    "/resume NAME  switch to a saved conversation\n"
+    "/last      show the latest reply and sources\n"
+    "/history [before-id]  show committed turns\n"
     "/new [NAME] start a fresh conversation\n"
     "/guide     how to start the model, ask, and open a citation\n"
     "/index     rebuild the catalog index\n"
     "/help      show this help\n"
     "/quit      leave\n"
 )
-BANNER = "catalog · /sessions /new /open N /thread /help /quit\n"
+BANNER = "catalog · /help /quit\n"
 PROMPT = "› "
 PROGRESS = "Working …"
 HOWTO = (
@@ -100,7 +103,7 @@ def explanation_text(body: str, *, failed: bool = False) -> str:
 
 
 def run_chat(inputs, write, *, ask, sources, reindex, opener=None, thread=None, sessions=None, new=None,
-             initial_traces=(), revalidate=None, search=None) -> int:
+             initial_traces=(), revalidate=None, search=None, resume=None, last=None, history=None) -> int:
     """Read lines until /quit or the iterator ends. Return 0."""
     write(_banner())
     traces = list(initial_traces)
@@ -113,52 +116,65 @@ def run_chat(inputs, write, *, ask, sources, reindex, opener=None, thread=None, 
             if not line:
                 write(_prompt())
                 continue
-            if line == "/help":
-                write(_help())
-            elif line == "/sources":
-                write(_ended(sources()))
-            elif line == "/index":
-                write(_ended(reindex()))
-                if revalidate:
-                    traces = [revalidate(trace) for trace in traces]
-            elif line == "/guide":
-                write(_ended(HOWTO))
-            elif line == "/sessions" and sessions:
-                write(_ended(sessions()))
-            elif (line == "/new" or line.startswith("/new ")) and new:
-                try:
+            try:
+                if line == "/help":
+                    write(_help())
+                elif line == "/sources":
+                    write(_ended(sources()))
+                elif line == "/index":
+                    write(_ended(reindex()))
+                    if revalidate:
+                        traces = [revalidate(trace) for trace in traces]
+                elif line == "/guide":
+                    write(_ended(HOWTO))
+                elif line == "/sessions" and sessions:
+                    write(_ended(sessions()))
+                elif (line == "/new" or line.startswith("/new ")) and new:
                     write(_ended(new(line[4:].strip())))
                     traces = []
-                except ValueError as exc:
-                    write(f"{exc}\n")
-            elif line == "/thread":
-                text = thread() if thread is not None else "This session has no turns yet."
-                write(_ended(text))
-            elif line.startswith("/ask ") and search:
-                try:
-                    write(_ended(search(line[5:].strip()).text))
-                except (OSError, RuntimeError, ValueError) as exc:
-                    write(f"{exc}\n")
-            elif line.startswith("/"):
-                traces = _command(line, traces, write, opener, revalidate)
-            else:
-                progress = QueryProgress()
-                write(_ended(paint("dim", progress.start().rstrip("\n"))))
-                try:
-                    turn = ask(line)
-                except KeyboardInterrupt:
-                    progress.finish()
-                    return 0
-                except SessionConflict as exc:
-                    progress.finish()
-                    write(f"{exc}\nQuestion: {line}\n")
-                except Exception as exc:
-                    progress.finish()
-                    write(f"{paint('bad', 'Error:')} {exc}\n")
-                else:
-                    progress.finish()
+                elif (line == "/resume" or line.startswith("/resume ")) and resume:
+                    name = line[7:].strip()
+                    if not name:
+                        raise ValueError("Usage: /resume NAME")
+                    turn = resume(name)
                     traces = list(turn.traces)
                     write(_ended(turn.text))
+                elif line == "/last" and last:
+                    turn = last()
+                    traces = list(turn.traces)
+                    write(_ended(turn.text))
+                elif (line == "/history" or line.startswith("/history ")) and history:
+                    token = line[8:].strip()
+                    if token and (not token.isascii() or not token.isdecimal()):
+                        raise ValueError("Usage: /history [before-id]")
+                    write(_ended(history(int(token) if token else None)))
+                elif line == "/thread":
+                    text = thread() if thread is not None else "This session has no turns yet."
+                    write(_ended(text))
+                elif line.startswith("/ask ") and search:
+                    write(_ended(search(line[5:].strip()).text))
+                elif line.startswith("/"):
+                    traces = _command(line, traces, write, opener, revalidate)
+                else:
+                    progress = QueryProgress()
+                    write(_ended(paint("dim", progress.start().rstrip("\n"))))
+                    try:
+                        turn = ask(line)
+                    except KeyboardInterrupt:
+                        progress.finish()
+                        return 0
+                    except SessionConflict as exc:
+                        progress.finish()
+                        write(f"{exc}\nQuestion: {line}\n")
+                    except Exception as exc:
+                        progress.finish()
+                        write(f"{paint('bad', 'Error:')} {exc}\n")
+                    else:
+                        progress.finish()
+                        traces = list(turn.traces)
+                        write(_ended(turn.text))
+            except (OSError, RuntimeError, ValueError) as exc:
+                write(f"{exc}\n")
             write(_prompt())
     except KeyboardInterrupt:
         return 0
