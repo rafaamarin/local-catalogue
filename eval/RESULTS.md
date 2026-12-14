@@ -2,6 +2,79 @@
 
 **The v1 regression came from rejecting good rankings.** The frozen dev gate rejected 3 of 40 answerable v1 heldout questions. All 40 had a correct page in the first five results. The shipped policy keeps every nonempty ranking and warns on weak evidence. That recovers the hits and reduces abstention recall on hard to zero.
 
+## Durability release verification
+
+The ranking and decision policy was frozen at `c40b3fa`. The subsequent verification at `05b9dda` covered terminal display and writer evidence. The fixed dev splits supplied the warning calibration. Each heldout split was scored once after the freeze. Before values come from the published warning policy. [Published baseline](results/warning-policy.json)
+
+| Set | Split | Hit@1 / 3 / 5 (%) before → after | MRR@5 before → after | Recall@5 (%) before → after |
+| --- | --- | ---: | ---: | ---: |
+| v1 | dev | 95.00 / 100.00 / 100.00 → 95.00 / 100.00 / 100.00 | 0.9750 → 0.9750 | 100.00 → 100.00 |
+| v1 | heldout | 95.00 / 100.00 / 100.00 → 95.00 / 100.00 / 100.00 | 0.9708 → 0.9708 | 98.75 → 98.75 |
+| hard v1 | dev | 80.65 / 93.55 / 96.77 → 80.65 / 93.55 / 96.77 | 0.8790 → 0.8790 | 96.77 → 96.77 |
+| hard v1 | heldout | 87.10 / 93.55 / 93.55 → 87.10 / 93.55 / 93.55 | 0.9032 → 0.9032 | 93.55 → 93.55 |
+
+Ranking-only and end-to-end scores coincide in each split. There were zero false abstentions. Abstention precision is undefined, and the hard sets have zero abstention recall and F1. The v1 sets contain answerable cases only, so abstention recall and F1 are undefined there.
+
+| Set | Split | Total warnings before → after | After on gold top-page hits | After on negatives | Eval median / p95 (ms) |
+| --- | --- | ---: | ---: | ---: | ---: |
+| v1 | dev | 8 → 6 | 5 | 0 | 68.245 / 90.321 |
+| v1 | heldout | 8 → 6 | 6 | 0 | 65.155 / 91.703 |
+| hard v1 | dev | 5 → 5 | 0 | 5 | 69.778 / 133.244 |
+| hard v1 | heldout | 6 → 6 | 2 | 4 | 68.588 / 154.212 |
+
+The dev warning calibration reduced warnings on correct top-ranked pages from seven to five in v1. The hard dev warnings on negatives stayed at five, with zero warnings on correct top-ranked pages. Hard dev multi-hop kept 100% all-pages@5. The final resolved follow-up dev run measured 100% hit@3 using the earlier questions as context.
+
+| Hard v1 split | Image-dependent cases | Hit@1 | Hit@5 | MRR@5 |
+| --- | ---: | ---: | ---: | ---: |
+| dev | 7 | 42.86% | 85.71% | 0.6071 |
+| heldout | 8 | 62.50% | 75.00% | 0.6875 |
+
+The dev-only caption-heading trial left figure hit@1 and hit@5 at 42.86% and 85.71%. It was discarded. The trial used `python -m src.rag eval --set eval/nasa_hard_v1.jsonl --split dev --k 5 --label caption-heading-trial` on the scratch experiment. These tests measure retrieval of image-dependent pages.
+
+| Performance check | Before | After |
+| --- | ---: | ---: |
+| One-shot `ask` wall time, uncached query vector | 8.163 s | 7.410 s |
+| Warm retrieval median / p95 on the ordered dev profile | 73.540 / 113.560 ms | 70.459 / 113.656 ms |
+
+The fresh final index contained 646 chunks and took 89.155 s. The cold comparison used the same question, depth and prebuilt corpus in fresh processes with separate empty vector caches. Each wall-time number is one run. The published historical warm median was 81.779 ms.
+
+At the warm-loop implementation, `--startup` recorded 6.399 s to an uncached first result and 7.498 s for that process. The disk-vector-hit process took 0.375 s with Torch still unloaded. One warm process loaded one embedder in 4.536 s and gave the same ranks as the fresh processes. Its 10 distinct queries averaged 0.810 s including startup. Queries after the first had median / p95 70.173 / 197.316 ms. The p95 exceeded the startup profile's 150 ms target.
+
+### Release commands
+
+Run in a scratch copy with the NASA PDFs and the project environment on PATH. The runs used Linux CPU, Python 3.12.16, Torch 2.15.0, Transformers 5.25.0, DuckDB 2.0.0 and PyMuPDF 1.28.2. The baseline timing used the same `ask` and warm profiler commands with source from `381b4c6`. The catalog used Hub revision `hub:f9972ac22e696a105c482202646979e33e4b5a1e`.
+
+```bash
+export RAG_EMBED_MODEL=google/embeddinggemma-2 HF_HUB_OFFLINE=1 PYTHONHASHSEED=42 OMP_NUM_THREADS=8
+python -m src.rag index --data data/raw
+python -m src.rag eval --set eval/nasa_v1.jsonl --split dev --k 5
+python -m src.rag eval --set eval/nasa_hard_v1.jsonl --split dev --k 5
+python -m src.rag eval --set eval/nasa_v1.jsonl --split heldout --k 5
+python -m src.rag eval --set eval/nasa_hard_v1.jsonl --split heldout --k 5
+time python -m src.rag ask -k 3 "In massive ellipticals, how can overheating the halo choke off the flow that sustains a central jet?"
+PYTHONPATH=. python scripts/profile_retrieval.py
+PYTHONPATH=. python scripts/profile_retrieval.py --startup
+python -m src.rag eval --followups resolved --split dev --k 5 --label final-followups-dev
+.venv/bin/python -m unittest discover -s tests
+.venv/bin/python -c "import sys,src.rag.investigate,src.rag.reader; assert not {'torch','sentence_transformers'} & sys.modules.keys()"
+```
+
+<details>
+<summary>Input hashes from <code>sha256sum eval/*.jsonl data/raw/*.pdf</code></summary>
+
+```text
+ca011840231317117d6fbb4e337b9737b0725502103ab6a2e23df6de3e7e6432  eval/nasa_followups_v1.jsonl
+9ced74281a7ef4f5c126bf0bb76f77d2576a735df52e4dd23d785111ffd6f7e6  eval/nasa_hard_v1.jsonl
+0c0b49ad7463c5d640016f74f415ee5d3b276744349c3163ab41b487e591339c  eval/nasa_v1.jsonl
+8e622ca8f6d1ba0cf809549bddfee69e6754c3a3480d151c1fb54baf49b09be0  data/raw/earth_at_night_508.pdf
+2440009831defa78d7d54226a23c9ab7ca5380196fb4ea974fd5d6fa911c5ca8  data/raw/hst_overview_fact_sheet.pdf
+80bd928ed4ac778067332353fba0dbca143cf5bf6c9ae040fe6c57426f895501  data/raw/hubblefocusgalaxies.pdf
+```
+
+</details>
+
+The full suite ran 222 tests on the baseline and 272 on the final implementation. Each run had one error, `test_notebook.MetalPathTest.test_bulk_ingest_calls_the_shipped_clear`, due to missing `mlx`. The lazy imports check passed.
+
 ## Frozen comparison
 
 [Original v1](nasa_v1.jsonl) and [independent hard v1](nasa_hard_v1.jsonl) are unchanged. Main is detached `1353d9c` and always answers. The same evaluator scored both systems. We ran dev first, froze the gate, then ran heldout once per system and dataset. [Commands and environment](#reproduction) apply to all rows.

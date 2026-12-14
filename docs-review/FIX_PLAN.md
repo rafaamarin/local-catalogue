@@ -40,7 +40,7 @@ For each item, first reproduce the failure in the named test module, then implem
 
 **Risk.** Legacy fallback IDs can look genuine. Preserve them for inspection and exclude unverified hints. **Depends on** none.
 
-Status: TODO
+Status: done · de5ea6c · Private backup and transactional schema migration. `.venv/bin/python -m unittest tests.test_rag_session` passed.
 
 ### A2 · P0 · Serialize conflicting turns without blocking generation
 
@@ -52,7 +52,7 @@ Status: TODO
 
 **Risk.** A long writer call can lose the race. A visible retry is safer than splicing an answer into the wrong context. **Depends on** A1.
 
-Status: TODO
+Status: done · e953f3d, cbf12a7 · Real SQLite races and process death before commit or acknowledgement preserve one turn. `.venv/bin/python -m unittest tests.test_rag_session tests.test_rag_chat tests.test_rag_cite` passed.
 
 ### A3 · P0 · Recover damaged conversations without silently resetting them
 
@@ -64,7 +64,7 @@ Status: TODO
 
 **Risk.** A backup may be older than the latest turn. Display its last turn and require explicit restore. Keep backups local with restrictive permissions. **Depends on** A1, A2.
 
-Status: TODO
+Status: done · 87d6829 · Damaged file preservation, bad row isolation, verified backup and interrupted restore tests passed. `.venv/bin/python -m unittest tests.test_rag_session tests.test_rag_chat tests.test_rag_cite` passed.
 
 ### A4 · P0 · Bind the index to its inputs and actual embedder
 
@@ -76,7 +76,7 @@ Status: TODO
 
 **Risk.** Existing catalogs may require one rebuild. Preserve the old database until publication succeeds. **Depends on** none.
 
-Status: TODO
+Status: done · f73eb9f · Revision and pipeline identity reject incompatible vectors and keep deterministic snapshot IDs. `.venv/bin/python -m unittest tests.test_rag_index tests.test_rag_eval` passed.
 
 ### A5 · P0 · Make publication and index recovery crash-safe
 
@@ -88,7 +88,7 @@ Status: TODO
 
 **Risk.** Full rebuilds consume temporary disk. On a sharing violation or disk-full error retain the last readable generation and give a retry command. **Depends on** A4.
 
-Status: TODO
+Status: done · 8fa58dd, cbf12a7 · Verified staged publication, competing publishers, process death at replacement and rebuild with sessions intact. `.venv/bin/python -m unittest tests.test_rag_index tests.test_rag_images tests.test_rag_chat` passed.
 
 ### A6 · P0 · Read one catalog generation per question
 
@@ -100,7 +100,7 @@ Status: TODO
 
 **Risk.** Long-lived handles delay replacement on Windows. Limit scope to retrieval and packing. **Depends on** A4, A5.
 
-Status: TODO
+Status: done · d699b6d · An actual DuckDB replacement between retrieval and image selection preserves the pinned text and JPEG. `.venv/bin/python -m unittest tests.test_rag_index tests.test_rag_images tests.test_rag_agent tests.test_rag_cite tests.test_rag_draft tests.test_rag_chat` passed.
 
 ### A7 · P0 · Bound and repair the shared query cache
 
@@ -112,7 +112,7 @@ Status: TODO
 
 **Risk.** Damaged or legacy caches cost a cold miss. A cache failure must never become a failed search. **Depends on** A4, A5.
 
-Status: TODO
+Status: done · 6d84aee · Versioned cache passed concurrent merge, corruption recovery, reuse and check/eval isolation. `.venv/bin/python -m unittest tests.test_rag_index tests.test_rag_eval` passed.
 
 ### A8 · P0 · Keep historical citations honest after reindexing
 
@@ -124,7 +124,7 @@ Status: TODO
 
 **Risk.** Stored excerpts add private text. Store only the fitted text actually shown, never images, raw prompts or credentials. **Depends on** A1, A6, B1.
 
-Status: TODO
+Status: done · bdf580a, 05b9dda · Typed replies preserve safe uncited text and prohibit fabricated fallback citations. `.venv/bin/python -m unittest tests.test_rag_agent tests.test_rag_cite tests.test_rag_draft tests.test_rag_chat tests.test_rag_options tests.test_rag_session tests.test_rag_images` passed.
 
 ## B. Interactivity
 
@@ -138,7 +138,7 @@ Status: TODO
 
 **Risk.** Uncited prose may still be wrong. Never label it verified. Keep advice refusal, hypothesis labeling and numerical checks. **Depends on** A1, A2, A6.
 
-Status: TODO
+Status: done · c209ee1 · Cross-process restart and real reindex preserve the exact old passage while a changed source loses its live link. `.venv/bin/python -m unittest tests.test_rag_index tests.test_rag_session tests.test_rag_cite tests.test_rag_chat tests.test_rag_view tests.test_rag_agent` passed.
 
 ### B2 · P0 · Separate the question from output instructions
 
@@ -150,7 +150,7 @@ Status: TODO
 
 **Risk.** Over-stripping can change user intent. On ambiguity keep the original. **Depends on** A7, B1.
 
-Status: TODO
+Status: done · 674f8cc · Styled and bare questions share a search string while the writer and history retain the original. `.venv/bin/python -m unittest tests.test_rag_session tests.test_rag_agent tests.test_rag_eval tests.test_rag_cite` passed.
 
 ### B3 · P0 · Resolve follow-ups from the last useful topic
 
@@ -162,7 +162,7 @@ Status: TODO
 
 **Risk.** Overusing past context can hide a new topic. Include unrelated and ambiguous counterexamples. **Depends on** A8, B2.
 
-Status: TODO
+Status: done · dde0a22, c40b3fa · Restarted follow-ups use committed topics. Session, eval, agent, citation and draft unit tests passed. `.venv/bin/python -m src.rag eval --followups resolved --split dev --k 5 --label after-followups-dev` retained dev hit@3.
 
 ### B4 · P1 · Resume, inspect and switch sessions in place
 
@@ -174,7 +174,7 @@ Status: TODO
 
 **Risk.** Auto-resuming a different user's thread is a privacy hazard. Keep new unnamed sessions fresh and require explicit resume. **Depends on** A2, A3, A8, C1.
 
-Status: TODO
+Status: done · e81970a · Resume, last reply and paged history are independent of the prompt budget. `.venv/bin/python -m unittest tests.test_rag_chat tests.test_rag_session tests.test_rag_cite tests.test_rag_index` passed.
 
 ### B5 · P2 · Stream checked sentences and cancel cleanly
 
@@ -186,7 +186,7 @@ Status: TODO
 
 **Risk.** Printed text cannot be withdrawn. Hold ambiguous fragments until completion and keep streaming opt-in until a real streaming server is measured. **Depends on** A2, B1, B4, C2.
 
-Status: TODO
+Status: deferred · No implementation commit. The Qwen harness provides buffered JSON and this run has no streaming server to establish time-to-checked-sentence benefit.
 
 ## C. Usability
 
@@ -200,7 +200,7 @@ Status: TODO
 
 **Risk.** Indexing private files or downloading a model unexpectedly breaks trust. Identify the scope and model before work and honor offline mode. **Depends on** A3–A7, D1.
 
-Status: TODO
+Status: done · 4559ba5 · Startup reuses the existing scope and enters warm search when the writer is unreachable. `.venv/bin/python -m unittest tests.test_rag_index tests.test_rag_chat tests.test_rag_draft` passed.
 
 ### C2 · P1 · Fit defaults to CPU and Mac writers
 
@@ -219,7 +219,7 @@ Retain joint input/output and image reserves. Use `Prompt.notices` for history r
 
 **Risk.** Treat these as proposed starting limits. Actual server capacities still need verification. Preserve explicit overrides and opt-in images. **Depends on** C1, D2.
 
-Status: TODO
+Status: done · 74182f0 · Profile precedence and precise clipping notices passed options, agent, chat, citation, draft and image tests. Live CPU comparison and Mac inference await their writer environments.
 
 ### C3 · P1 · Explain rank and keep terminal output quiet
 
@@ -231,7 +231,7 @@ Status: TODO
 
 **Risk.** Output changes can break scripts and timing probes. Update their tests in the same commit. **Depends on** B4, D3.
 
-Status: TODO
+Status: done · e364a15 · Hybrid rank is labeled and real pipes emit only results unless stage diagnostics are requested. Chat, view, draft, citation and index tests passed.
 
 ## D. Retrieval performance and precision
 
@@ -245,7 +245,7 @@ Status: TODO
 
 **Risk.** Higher resident memory and stale state across rebuilds. Release resources on exit and test a swap between questions. **Depends on** A4–A7, B2.
 
-Status: TODO
+Status: done · 182a1fc · Warm search and persistent cache subprocess tests passed with `.venv/bin/python -m unittest tests.test_rag_chat tests.test_rag_index tests.test_rag_options`. Startup measurements are in the release verification.
 
 ### D2 · P1 · Reserve evidence for both sides of comparisons
 
@@ -257,7 +257,7 @@ Status: TODO
 
 **Risk.** Equal division can waste budget on a weak clause. Reserve anchors first and expand only useful context. **Depends on** A6, B1, B2.
 
-Status: TODO
+Status: deferred · 0e0a526, 05b9dda · Comparison packing and duplicate tests passed. The report-only NASA replay still missed the required blackout source on page 136. `.venv/bin/python -m unittest tests.test_rag_agent tests.test_rag_options tests.test_rag_images tests.test_rag_cite tests.test_rag_session tests.test_rag_draft` passed.
 
 ### D3 · P1 · Distinguish uncertain retrieval from incomplete evidence
 
@@ -269,7 +269,7 @@ Status: TODO
 
 **Risk.** Similarity is not answer correctness. Do not tune on the numeric capture or hard-code query terms. **Depends on** B2, D2.
 
-Status: TODO
+Status: done · 0d1d3b2, 05b9dda · Dev-only warning calibration and tested display of both source operands. `.venv/bin/python -m unittest tests.test_rag_ranking tests.test_rag_eval tests.test_rag_agent tests.test_rag_view tests.test_rag_chat tests.test_rag_index` passed.
 
 ### D4 · P2 · Improve figure retrieval using caption context
 
@@ -281,9 +281,11 @@ Status: TODO
 
 **Risk.** Headers and contents pages can swamp short captions. Exclude repeated boilerplate and preserve an unmodified baseline for comparison. **Depends on** D1, D3.
 
-Status: TODO
+Status: skipped · Uncommitted scratch trial failed the dev gate. `.venv/bin/python -m src.rag eval --set eval/nasa_hard_v1.jsonl --split dev --k 5 --label caption-heading-trial` showed unchanged figure hit@1 and hit@5.
 
 ## Verification protocol
+
+[Release measurements and reproduction commands](../eval/RESULTS.md#durability-release-verification) record the frozen retrieval results and CPU timings. [The PR write-up](PR_BODY.md#release-verification) records the transport fixture and remaining comparison gap.
 
 **No tuning on heldout.** Keep v1, hard v1, follow-ups and their labels fixed. Develop on the union of the dev splits and independent synthetic fixtures. Treat demo questions of uncertain split membership, especially `04`, as report-only. Do not add them to training or dev selection. Capture version, corpus and set hashes, actual options and commands. Run the touched unittest module after each change. Before release run `.venv/bin/python -m unittest discover -s tests` and `.venv/bin/python -c "import sys,src.rag.investigate,src.rag.reader; assert not {'torch','sentence_transformers'} & sys.modules.keys()"`. Compare notebook failures with a fresh same-environment baseline because demo extras changed (`REPORT.md:14`).
 

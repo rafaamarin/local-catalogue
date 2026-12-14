@@ -2,16 +2,45 @@
 
 **Keep the ranked evidence and warn when confidence is low.** On v1 heldout the branch ranked a correct page in the top five for 40/40 questions. The dev-selected gate still rejected 3 of those questions. We used the agreed fallback. It preserves all nonempty rankings and gives up automatic rejection of unanswerable questions on this battery.
 
-## What changed
+## Release verification
 
-- Publish a validated DuckDB snapshot containing input fingerprints, vectors, metadata and page thumbnails. Rebuilds no longer replace the live catalog halfway through indexing. Fix bounded query-cache eviction.
-- Fuse CPU BM25 and dense ranks by distinct page. Preserve layout and captions. Read nearby material, search for missing comparison evidence within a fixed bound, then check figures against the cited text. The terminal shows live steps and numbered passages with platform-aware `/open`.
-- Save full named conversations in SQLite. Resolve follow-ups from earlier questions and cited passages. Budget history, evidence and the writer's reply together. Disclose clipping and output length stops. Keep `rag_index/` private because the database includes plaintext history and rendered pages.
-- Default the [Apple Silicon profile](GENERATOR.md) to `mlx-community/gemma-4-12B-it-4bit` via `mlx-vlm==0.8.4`. Keep OpenAI-compatible writer discovery and opt-in image delivery. Rebuild the index before use.
+The branch now migrates SQLite history with a verified backup, rejects stale concurrent writes, and saves the passages that were actually supplied to the writer. After a reindex, old evidence remains inspectable with its historical location. Query vectors are keyed by the embedder and query digest in a bounded shared cache. Catalog text, neighbors and images come from one pinned DuckDB generation.
 
-## Main versus branch
+| Set | Split | Hit@1 / 3 / 5 (%) before → after | MRR@5 before → after | Recall@5 (%) before → after |
+| --- | --- | ---: | ---: | ---: |
+| v1 | dev | 95.00 / 100.00 / 100.00 → 95.00 / 100.00 / 100.00 | 0.9750 → 0.9750 | 100.00 → 100.00 |
+| v1 | heldout | 95.00 / 100.00 / 100.00 → 95.00 / 100.00 / 100.00 | 0.9708 → 0.9708 | 98.75 → 98.75 |
+| hard v1 | dev | 80.65 / 93.55 / 96.77 → 80.65 / 93.55 / 96.77 | 0.8790 → 0.8790 | 96.77 → 96.77 |
+| hard v1 | heldout | 87.10 / 93.55 / 93.55 → 87.10 / 93.55 / 93.55 | 0.9032 → 0.9032 | 93.55 → 93.55 |
 
-Main is detached `1353d9c` and always answers. The final branch is `3a099f3`. Ranking-only scores measure the raw hits. End-to-end retrieval counts an abstained answerable as a miss. Hit requires any gold page in the correct PDF, recall is the average fraction of gold pages found, and MRR stops at five. P / R / F1 refer to abstention. A dash means an undefined denominator. These scores precede writer support checks and generation.
+Ranking and decision metrics were frozen at `c40b3fa`. The terminal and writer-only refinements were verified at `05b9dda`. The cold `ask` process took **8.163 → 7.410 s**. Warm retrieval median / p95 was **73.540 / 113.560 → 70.459 / 113.656 ms** on the same dev profile. The final suite had **272 tests, 271 passes and one MLX notebook error**, also present on the baseline. [Evaluation and exact runtime commands](../eval/RESULTS.md#durability-release-verification).
+
+Linux CPU reproduction with the project environment on PATH and the public PDFs in `data/raw/`.
+
+```bash
+export RAG_EMBED_MODEL=google/embeddinggemma-2 HF_HUB_OFFLINE=1 PYTHONHASHSEED=42 OMP_NUM_THREADS=8
+python -m src.rag index --data data/raw
+python -m src.rag eval --set eval/nasa_v1.jsonl --split dev --k 5
+python -m src.rag eval --set eval/nasa_hard_v1.jsonl --split dev --k 5
+python -m src.rag eval --set eval/nasa_v1.jsonl --split heldout --k 5
+python -m src.rag eval --set eval/nasa_hard_v1.jsonl --split heldout --k 5
+time python -m src.rag ask -k 3 "In massive ellipticals, how can overheating the halo choke off the flow that sustains a central jet?"
+PYTHONPATH=. python scripts/profile_retrieval.py
+PYTHONPATH=. python scripts/profile_retrieval.py --startup
+python -m src.rag eval --followups resolved --split dev --k 5 --label final-followups-dev
+.venv/bin/python -m unittest discover -s tests
+.venv/bin/python -c "import sys,src.rag.investigate,src.rag.reader; assert not {'torch','sentence_transformers'} & sys.modules.keys()"
+```
+
+The full persistence tests exercise process restart, process death on both sides of a SQLite commit, concurrent writers, malformed and truncated files, staged index publication, cache corruption and citation continuity across a real reindex. A fresh `start` indexed the example corpus and found the sample figure. The next launch reused the same snapshot.
+
+The offline OpenAI-compatible transport fixture exercised `draft` and resumed `chat` through `RAG_LLM_URL`. It observed 7 model-discovery GETs and 7 completion POSTs. The battery draft displayed as uncited with the HST fact sheet first. Resumed wheel and bus questions selected HST page 2, and the orbit follow-up selected page 1. The numeric `ask` quoted both source quantities.
+
+Comparison packing now reserves space for both sides and rejects contents entries. The Hurricane Michael and Puerto Rico replay selected the storm image on page 134 and missed the blackout passage on page 136. This comparison was used for reporting only. Live Qwen generation, the CPU profile comparison and Mac inference await their writer environments. Streaming was deferred and the caption-heading experiment was discarded. [Plan and item status](FIX_PLAN.md).
+
+## Historical main versus branch
+
+Main is detached `1353d9c` and always answers. The comparison branch is `3a099f3`. Ranking-only scores measure the raw hits. End-to-end retrieval counts an abstained answerable as a miss. Hit requires any gold page in the correct PDF, recall is the average fraction of gold pages found, and MRR stops at five. P / R / F1 refer to abstention. A dash means an undefined denominator. These scores precede writer support checks and generation.
 
 | System | Set | Split | Ranking hit@1 / 3 / 5 (%) | Ranking MRR | End-to-end hit@1 / 3 / 5 (%) | End-to-end MRR | Recall@5 (%) | Abstention P / R / F1 | False abstains |
 |---|---|---|---:|---:|---:|---:|---:|---:|---:|
@@ -93,7 +122,7 @@ In the [earlier smoke environment](SMOKE.md#offline-linux-cpu), `PYTHONUNBUFFERE
 
 Run `bash scripts/mac_smoke.sh` on Apple Silicon for an isolated rebuild, the same flow and a page-image request. [Shell checks passed](SMOKE.md#apple-silicon-one-shot). Mac inference, memory use and actual image interpretation remain unverified.
 
-## Tests and remaining risks
+## Earlier test environment and remaining risks
 
 - `python -m unittest tests.test_investigate tests.test_reader tests.test_rag_{agent,chat,chunks,cite,draft,eval,images,index,options,ranking,session,view}` passed all 204 catalog tests.
 - `python -m unittest discover -s tests` ran 222 tests with the same 5 [notebook errors](DIAGNOSIS.md). Four require `sqlite_vec` and one requires `textual`. A worker separately logged a missing `mlx` import. `git diff --quiet main HEAD -- src/notebook` confirmed the notebook code is unchanged.
