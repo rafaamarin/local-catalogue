@@ -16,7 +16,6 @@ from src.rag.engine import CLOSING, INSUFFICIENT, Answer, Hit, short_quote, supp
 from src.rag.ranking import Decision, LOW_CONFIDENCE
 from src.rag.theme import color_scope, links_enabled, paint, visible_width
 
-BAR_WIDTH = 10
 # short_quote keeps this many characters of left context before the anchor.
 QUOTE_FOCUS = 80
 
@@ -40,7 +39,7 @@ def render_ask(
             width = shutil.get_terminal_size(fallback=(80, 24)).columns
         width = max(40, int(width))
         lang = "es" if answer.language == "es" else "en"
-        title, traces = ("Respuesta", "Trazas") if lang == "es" else ("Answer", "Traces")
+        title, traces = ("Respuesta", "Trazas · orden híbrido") if lang == "es" else ("Answer", "Traces · Hybrid rank")
         grounded = answer.shown_hits if answer.shown_hits is not None else (
             supporting_hits(question, answer.hits) if answer.sufficient else [])
         grounded = grounded[:2]
@@ -101,9 +100,7 @@ def _card(
     prefix = f"{index}  "
     head = (
         paint("accent", str(index))
-        + "  "
-        + _bar(hit.similarity)
-        + f"  {hit.similarity:.2f}  "
+        + f"  cosine {hit.similarity:.2f}  "
         + paint("dim", hit.modality)
     )
     indent = " " * len(prefix)
@@ -136,14 +133,6 @@ def _path_label(path: str, locator: str, width: int) -> str:
     if room >= 4:
         return _shorten_path(path, room)
     return _shorten_path(path, max(1, width))
-
-
-def _bar(score: float) -> str:
-    filled = round(max(0.0, min(1.0, score)) * BAR_WIDTH)
-    blocks = "█" * filled
-    track = "░" * (BAR_WIDTH - filled)
-    role = "good" if score >= 0.5 else "warn"
-    return paint(role, blocks) + paint("rule", track)
 
 
 def _present_quote(chunk_text: str, question: str) -> str:
@@ -186,7 +175,7 @@ def _clip(excerpt: str, width: int) -> str:
 
 
 def _meta(path: str, locator: str, width: int, similarity: float | None = None) -> str:
-    score = "" if similarity is None else f" · {similarity:.2f}"
+    score = "" if similarity is None else f" · cosine {similarity:.2f}"
     tail = f" · {locator}{score}"
     room = width - len(tail)
     if room >= 4:

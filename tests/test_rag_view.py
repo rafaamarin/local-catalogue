@@ -44,6 +44,13 @@ def box_lines(rendered: str) -> list[str]:
 
 
 class RenderAskTest(unittest.TestCase):
+    def test_hybrid_order_with_nonmonotonic_cosines(self):
+        rendered = render_ask(QUESTION, answer([hit(.63, chunk_id="first"), hit(.79, chunk_id="second")],
+                                               True, language="en"), width=42)
+        self.assertIn("Hybrid rank", rendered)
+        self.assertLess(rendered.index("1  cosine 0.63"), rendered.index("2  cosine 0.79"))
+        self.assertNotIn("████", rendered)
+
     def test_panel_and_trace_cards(self) -> None:
         rendered = render_ask(
             QUESTION,
@@ -58,22 +65,22 @@ class RenderAskTest(unittest.TestCase):
             width=WIDTH,
         )
         lines = rendered.splitlines()
-        panel = rendered.split("\nTrazas\n", 1)[0]
+        panel = rendered.split("\nTrazas · orden híbrido\n", 1)[0]
 
         self.assertEqual(lines[0], QUESTION)
         self.assertEqual(lines[1], "")
         self.assertTrue(lines[2].startswith("┌─ Respuesta "))
         self.assertIn(QUOTE, panel.replace("\n", " ").replace("│", ""))
-        self.assertIn(f"…/{FILE_NAME} · p. 1 · 0.80", panel)
+        self.assertIn(f"…/{FILE_NAME} · p. 1 · cosine 0.80", panel)
         self.assertNotIn("nested/nested", panel)
         self.assertIn("Eso es lo que dicen los fragmentos recuperados.", panel)
         self.assertIn("No hay otra cifra en esta respuesta.", panel)
         self.assertNotIn("PLAIN", rendered)
         self.assertNotIn("otra fila del índice", panel)
 
-        self.assertIn("1  ████████░░  0.80  pdf", rendered)
-        self.assertIn("2  ██████████  1.00  text", rendered)
-        self.assertIn("3  ░░░░░░░░░░  0.00  table", rendered)
+        self.assertIn("1  cosine 0.80  pdf", rendered)
+        self.assertIn("2  cosine 1.00  text", rendered)
+        self.assertIn("3  cosine 0.00  table", rendered)
         self.assertIn(f"…/{FILE_NAME} · § Note", rendered)
         self.assertIn("fila lejana", rendered)
         self.assertNotIn("nested/nested", rendered)
@@ -87,7 +94,7 @@ class RenderAskTest(unittest.TestCase):
             + "FIN_CITA"
         )
         rendered = render_ask(QUESTION, answer([hit(0.8, text=text)], True), width=WIDTH)
-        panel = rendered.split("\nTrazas\n", 1)[0]
+        panel = rendered.split("\nTrazas · orden híbrido\n", 1)[0]
         self.assertGreater(sum(1 for line in box_lines(rendered) if line.startswith("│")), 3)
         self.assertIn("FIN_CITA", panel)
         self.assertTrue(all(len(line) == WIDTH for line in box_lines(rendered)))
@@ -98,7 +105,7 @@ class RenderAskTest(unittest.TestCase):
             answer([hit(0.28, text="fragmento cercano sin el hecho", chunk_id="z")], False),
             width=WIDTH,
         )
-        panel, traces = rendered.split("\nTrazas\n", 1)
+        panel, traces = rendered.split("\nTrazas · orden híbrido\n", 1)
         for part in (
             "No hay evidencia suficiente en el catálogo.",
             "Los fragmentos más cercanos no contienen ese hecho.",
@@ -107,7 +114,7 @@ class RenderAskTest(unittest.TestCase):
             self.assertIn(part, panel)
         self.assertNotIn("fragmento cercano", panel)
         self.assertNotIn("No hay otra cifra", panel)
-        self.assertIn("1  ███░░░░░░░  0.28  pdf", traces)
+        self.assertIn("1  cosine 0.28  pdf", traces)
         self.assertIn("fragmento cercano sin el hecho", traces)
         self.assertTrue(all(len(line) == WIDTH for line in box_lines(rendered)))
 
@@ -118,7 +125,7 @@ class RenderAskTest(unittest.TestCase):
             width=WIDTH,
         )
         self.assertIn("┌─ Answer ", rendered)
-        self.assertIn("\nTraces\n", rendered)
+        self.assertIn("\nTraces · Hybrid rank\n", rendered)
         self.assertIn("That is the retrieved text.", rendered)
         self.assertNotIn("Trazas", rendered)
 
@@ -185,8 +192,8 @@ class ColoredRenderTest(unittest.TestCase):
                 color=True,
             )
             quoted = paint("quote", f'"{QUOTE}"')
-            strong = paint("good", "████████")
-            weak = paint("warn", "███")
+            strong = "cosine 0.80"
+            weak = "cosine 0.28"
         self.assertEqual(rendered.splitlines()[0], QUESTION)
         self.assertIn(QUOTE, rendered)
         self.assertIn(quoted, rendered)

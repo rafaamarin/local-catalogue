@@ -224,18 +224,19 @@ def _start(data: Path | None, name: str | None, limits: Options) -> int:
     return _chat(name, limits)
 
 
-def _chat(name: str | None, limits: Options, *, search_only: bool = False) -> int:
+def _chat(name: str | None, limits: Options, *, search_only: bool = False, progress: bool = False) -> int:
     path = Path(__file__).resolve().parents[2] / "rag_index/sessions.sqlite3"
     try:
         if search_only:
-            return _interactive_chat(name, limits, search_only=True)
+            return _interactive_chat(name, limits, search_only=True, progress=progress)
         with active_chat(path):
-            return _interactive_chat(name, limits)
+            return _interactive_chat(name, limits, progress=progress)
     except (RuntimeError, ValueError, OSError) as exc:
         raise SystemExit(str(exc)) from None
 
 
-def _interactive_chat(name: str | None, limits: Options, *, search_only: bool = False) -> int:
+def _interactive_chat(name: str | None, limits: Options, *, search_only: bool = False,
+                      progress: bool = False) -> int:
     import importlib.util
     import sys
 
@@ -281,16 +282,27 @@ def _interactive_chat(name: str | None, limits: Options, *, search_only: bool = 
         manifest = index_catalog(rebuild=True, data_dir=root / read_manifest()["data_dir"])
         return f"chunk_count={manifest['chunk_count']}"
 
-    color = terminal_color()
+    interactive = sys.stdin.isatty() and sys.stdout.isatty()
+    color = interactive and terminal_color()
+
+    def diagnostic(text: str) -> None:
+        print(text, end="", file=sys.stderr, flush=True)
+
+    def emit(step) -> None:
+        if interactive or progress:
+            diagnostic(f"  {step.stage} · {step.detail}\n")
+
     set_enabled(color)
     try:
         def search(line: str):
             return Turn(_ask_text(line, limits.k, root, color), [])
 
         if search_only:
-            return run_chat(lines(), write, ask=search, search=search, sources=sources, reindex=reindex)
+            return run_chat(lines(), write, ask=search, search=search, sources=sources, reindex=reindex,
+                            interactive=interactive, diagnostic=diagnostic)
         recall = Session(root / "rag_index/sessions.sqlite3", name, limits.history_chars)
-        write(recall.banner() + "\n")
+        if interactive:
+            write(recall.banner() + "\n")
 
         def resume(name: str):
             banner = recall.resume(name)
@@ -322,7 +334,7 @@ def _interactive_chat(name: str | None, limits: Options, *, search_only: bool = 
             lines(),
             write,
             ask=lambda line: _chat_turn(line, color=color, root=root, recall=recall, limits=limits,
-                                        emit=lambda step: write(f"  {step.stage} · {step.detail}\n")),
+                                        emit=emit),
             search=search,
             sources=sources,
             reindex=reindex,
@@ -333,6 +345,7 @@ def _interactive_chat(name: str | None, limits: Options, *, search_only: bool = 
             initial_traces=_saved_traces(recall.latest(), root),
             resume=resume, last=last, history=history,
             revalidate=lambda trace: _revalidate_trace(trace, root),
+            interactive=interactive, diagnostic=diagnostic,
         )
     finally:
         set_enabled(False)
@@ -637,6 +650,7 @@ def main() -> None:
     draft_parser = sub.add_parser("draft", help="retrieve evidence and write a cited answer")
     draft_parser.add_argument("question", nargs="?")
     add_options(draft_parser)
+    draft_parser.add_argument("--progress", action="store_true", help="emit stage events to stderr")
     draft_parser.add_argument("--outcome", default=None, help="exact outcome match on a findings table")
     draft_parser.add_argument("--group", default=None, help="group substring; spaces ignored")
     draft_parser.add_argument("--statistic", default=None, help="exact statistic match")
@@ -657,6 +671,7 @@ def main() -> None:
     maintenance.add_argument("--backup-to", type=Path)
     maintenance.add_argument("--restore-from", type=Path)
     add_options(chat_parser)
+    chat_parser.add_argument("--progress", action="store_true", help="emit stage events to stderr")
 
     evaluate = sub.add_parser("eval", help="measure PDF page retrieval without the writer")
     evaluate.add_argument("--set", type=Path)
@@ -783,11 +798,16 @@ def main() -> None:
         if advice_request(args.question):
             print(ADVICE_REPLY)
             return
+        import sys
+
+        def emit(step):
+            if args.progress or sys.stdout.isatty():
+                print(f"  {step.stage} · {step.detail}", file=sys.stderr, flush=True)
+
         try:
             turn = _catalog_turn(args.question, Trace, Turn, plain_prose, terminal_color(),
-                                 Path(__file__).resolve().parents[2], limits=limits,
-                                 emit=lambda step: print(f"  {step.stage} · {step.detail}", flush=True))
-        except ValueError as exc:
+                                 Path(__file__).resolve().parents[2], limits=limits, emit=emit)
+        except (RuntimeError, OSError, ValueError) as exc:
             raise SystemExit(str(exc)) from None
         print(turn.text)
         return
@@ -805,7 +825,7 @@ def main() -> None:
 
             print(HOWTO, end="")
             return
-        raise SystemExit(_chat(args.session, limits, search_only=args.search_only))
+        raise SystemExit(_chat(args.session, limits, search_only=args.search_only, progress=args.progress))
     if args.cmd == "eval":
         from src.rag.evaluation import run_eval
 

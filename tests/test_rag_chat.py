@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import os
+import subprocess
+import sys
 import unittest
 from unittest.mock import patch
 
@@ -28,6 +30,20 @@ def _trace(label: str) -> Trace:
 
 
 class SessionNavigationTest(unittest.TestCase):
+    def test_pipe_has_no_prompt_echo_or_ansi(self):
+        import subprocess
+        import sys
+        code = """
+import sys
+from src.rag.chat import Turn, run_chat
+run_chat(sys.stdin, sys.stdout.write, ask=lambda q: Turn("answer", []),
+         sources=str, reindex=str, interactive=False, diagnostic=sys.stderr.write)
+"""
+        result = subprocess.run([sys.executable, "-c", code], input="private query\n/quit\n",
+                                capture_output=True, check=True, text=True)
+        self.assertEqual(result.stdout, "answer\n")
+        self.assertEqual(result.stderr, "")
+
     def test_failed_resume_preserves_active_session(self):
         import tempfile
         from pathlib import Path

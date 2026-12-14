@@ -103,18 +103,22 @@ def explanation_text(body: str, *, failed: bool = False) -> str:
 
 
 def run_chat(inputs, write, *, ask, sources, reindex, opener=None, thread=None, sessions=None, new=None,
-             initial_traces=(), revalidate=None, search=None, resume=None, last=None, history=None) -> int:
+             initial_traces=(), revalidate=None, search=None, resume=None, last=None, history=None,
+             interactive=True, diagnostic=None) -> int:
     """Read lines until /quit or the iterator ends. Return 0."""
-    write(_banner())
+    diagnostic = diagnostic or write
+    if interactive:
+        write(_banner())
+        write(_prompt())
     traces = list(initial_traces)
-    write(_prompt())
     try:
         for raw in inputs:
             line = raw.strip()
             if line == "/quit":
                 return 0
             if not line:
-                write(_prompt())
+                if interactive:
+                    write(_prompt())
                 continue
             try:
                 if line == "/help":
@@ -157,7 +161,8 @@ def run_chat(inputs, write, *, ask, sources, reindex, opener=None, thread=None, 
                     traces = _command(line, traces, write, opener, revalidate)
                 else:
                     progress = QueryProgress()
-                    write(_ended(paint("dim", progress.start().rstrip("\n"))))
+                    if interactive:
+                        write(_ended(paint("dim", progress.start().rstrip("\n"))))
                     try:
                         turn = ask(line)
                     except KeyboardInterrupt:
@@ -165,17 +170,18 @@ def run_chat(inputs, write, *, ask, sources, reindex, opener=None, thread=None, 
                         return 0
                     except SessionConflict as exc:
                         progress.finish()
-                        write(f"{exc}\nQuestion: {line}\n")
+                        diagnostic(f"{exc}\nQuestion: {line}\n")
                     except Exception as exc:
                         progress.finish()
-                        write(f"{paint('bad', 'Error:')} {exc}\n")
+                        diagnostic(f"{paint('bad', 'Error:')} {exc}\n")
                     else:
                         progress.finish()
                         traces = list(turn.traces)
                         write(_ended(turn.text))
             except (OSError, RuntimeError, ValueError) as exc:
-                write(f"{exc}\n")
-            write(_prompt())
+                diagnostic(f"{exc}\n")
+            if interactive:
+                write(_prompt())
     except KeyboardInterrupt:
         return 0
     return 0

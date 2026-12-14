@@ -11,14 +11,15 @@ from time import perf_counter
 
 def run(*args: str, lines: str = "", evidence: int = 3000) -> str:
     cmd = [sys.executable, "-m", "src.rag", *args, "--k", "1",
-           "--evidence-chars", str(evidence), "--max-tokens", "96"]
+           "--evidence-chars", str(evidence), "--max-tokens", "96", "--progress"]
     print("$", shlex.join(cmd))
     if lines:
         print("stdin", repr(lines))
     start = perf_counter()
     retrieve = answer = finished = None
     output = []
-    with subprocess.Popen(cmd, text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
+    with subprocess.Popen(cmd, text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          stderr=subprocess.STDOUT) as proc:
         proc.stdin.write(lines)
         proc.stdin.close()
         for line in proc.stdout:
@@ -52,7 +53,7 @@ def smoke(images: bool = False) -> None:
     run("draft", "How many batteries keep Hubble running during an eclipse?")
     comparison = run("draft", "Compare squid fishing in the Java Sea and Bakken oil drilling at night.",
                      evidence=6000)
-    if "retrieve · missing evidence" not in comparison or "[2] Read" not in comparison:
+    if "[1] Read" not in comparison or "[2] Read" not in comparison:
         raise SystemExit("Comparison did not read a second source.")
     seed = "Which waters north of Surabaya are dotted with lights?"
     run("chat", "--session", name, lines=seed + "\n/quit\n")
