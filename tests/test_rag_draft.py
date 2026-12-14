@@ -654,15 +654,14 @@ class ReadingPromptTest(unittest.TestCase):
         self.assertIn("17%", dropped)
         self.assertNotIn("24", dropped)
 
-    def test_failed_load_uses_the_anchor_and_loads_each_source_once(self) -> None:
+    def test_failed_load_is_visible_and_each_source_loads_once(self) -> None:
         anchor = hit("ONLY", locator="p. 3", chunk_id="a", source="a.pdf")
 
         def boom(_path: str) -> list[Hit]:
             raise OSError("locked")
 
-        failed = catalog_readings([anchor], boom)
-        self.assertEqual(failed[0].text, "ONLY")
-        self.assertEqual(failed[0].span, "p. 3")
+        with self.assertRaisesRegex(OSError, "locked"):
+            catalog_readings([anchor], boom)
 
         calls: list[str] = []
 

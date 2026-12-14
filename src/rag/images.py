@@ -49,13 +49,13 @@ def index_pages(con: duckdb.DuckDBPyConnection, root: Path, sources: set[str]) -
 
 
 def page_images(anchors: list[Hit], limit: int) -> list[PageImage]:
-    from src.rag.engine import connect
+    from src.rag.engine import read_cursor
 
     if not limit:
         return []
     images = []
     seen = set()
-    with connect(read_only=True) as con:
+    with read_cursor() as con:
         if not con.execute("SELECT 1 FROM duckdb_tables() WHERE table_name='page_images'").fetchone():
             return []
         for i, hit in enumerate(anchors, 1):

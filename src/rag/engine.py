@@ -17,9 +17,12 @@ import shutil
 import uuid
 import warnings
 import tempfile
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
+from threading import RLock
 
 import duckdb
 from filelock import FileLock, Timeout
@@ -666,16 +669,74 @@ class _Snapshot:
     key: tuple[Path, int, int]
     db: duckdb.DuckDBPyConnection | None = None
     lexicon: BM25 | None = None
+    readers: int = 0
 
 
 _snapshot: _Snapshot | None = None
+_snapshot_lock = RLock()
 
 
 def _close_snapshot() -> None:
     global _snapshot
-    if _snapshot and _snapshot.db is not None:
-        _snapshot.db.close()
-    _snapshot = None
+    with _snapshot_lock:
+        if _snapshot and _snapshot.readers:
+            return
+        if _snapshot and _snapshot.db is not None:
+            _snapshot.db.close()
+        _snapshot = None
+
+
+@dataclass
+class CatalogRead:
+    db: duckdb.DuckDBPyConnection | None = None
+    snapshot: _Snapshot | None = None
+    manifest: dict | None = None
+    identity: Embedder | None = None
+
+    def open(self) -> duckdb.DuckDBPyConnection:
+        if self.db is None:
+            with _snapshot_lock:
+                self.db = connect(read_only=True)
+                self.snapshot = _snapshot
+                if self.snapshot:
+                    self.snapshot.readers += 1
+        return self.db
+
+    def close(self) -> None:
+        if self.db is not None:
+            with _snapshot_lock:
+                self.db.close()
+                if self.snapshot:
+                    self.snapshot.readers -= 1
+
+
+_pinned: ContextVar[CatalogRead | None] = ContextVar("catalog_read", default=None)
+
+
+@contextmanager
+def catalog_read():
+    """Pin a lazy reader across searches, neighborhood reads and image selection."""
+    current = _pinned.get()
+    if current is not None:
+        yield current
+        return
+    read = CatalogRead()
+    token = _pinned.set(read)
+    try:
+        yield read
+    finally:
+        _pinned.reset(token)
+        read.close()
+
+
+@contextmanager
+def read_cursor():
+    current = _pinned.get()
+    if current is not None:
+        yield current.open()
+    else:
+        with connect(read_only=True) as cursor:
+            yield cursor
 
 
 class IndexDamaged(RuntimeError):
@@ -702,23 +763,30 @@ def connect(read_only: bool = False) -> duckdb.DuckDBPyConnection:
         _close_snapshot()
         DB_PATH.parent.mkdir(parents=True, exist_ok=True)
         return duckdb.connect(str(DB_PATH))
-    stat = DB_PATH.stat()
-    key = (DB_PATH, stat.st_ino, stat.st_mtime_ns)
-    if _snapshot is None or _snapshot.key != key:
-        # Close the old handle before DuckDB can reuse it for the same path.
-        _close_snapshot()
-        _snapshot = _Snapshot(key)
-    if os.name == "nt":  # An open file could prevent replacement by another process.
-        return _open_catalog()
-    if _snapshot.db is None:
-        _snapshot.db = _open_catalog()
-    return _snapshot.db.cursor()
+    with _snapshot_lock:
+        stat = DB_PATH.stat()
+        key = (DB_PATH, stat.st_ino, stat.st_mtime_ns)
+        if _snapshot is None or _snapshot.key != key:
+            if _snapshot and _snapshot.readers:
+                raise RuntimeError("Catalog changed during an active read. Retry shortly.")
+            _close_snapshot()
+            _snapshot = _Snapshot(key)
+        if os.name == "nt":  # An open file could prevent replacement by another process.
+            return _open_catalog()
+        if _snapshot.db is None:
+            opened = _open_catalog()
+            stat = DB_PATH.stat()
+            if key != (DB_PATH, stat.st_ino, stat.st_mtime_ns):
+                opened.close()
+                _close_snapshot()
+                raise RuntimeError("Catalog changed while opening. Retry the question.")
+            _snapshot.db = opened
+        return _snapshot.db.cursor()
 
 
 def file_chunks(source_path: str) -> list[Hit]:
     """Full stored text for one source. Similarity is 0. No embedding lookup."""
-    con = connect(read_only=True)
-    try:
+    with read_cursor() as con:
         rows = con.execute(
             """
             SELECT chunk_id, source_path, modality, locator, chunk_text
@@ -727,8 +795,6 @@ def file_chunks(source_path: str) -> list[Hit]:
             """,
             [source_path],
         ).fetchall()
-    finally:
-        con.close()
     return [
         Hit(
             chunk_id=str(row[0]),
@@ -1117,11 +1183,13 @@ def name_phrases(question: str) -> list[str]:
 
 def _bm25_hits(con: duckdb.DuckDBPyConnection, question: str,
                vector: list[float], depth: int) -> list[Hit]:
-    assert _snapshot is not None
-    if _snapshot.lexicon is None:
+    current = _pinned.get()
+    snapshot = current.snapshot if current else _snapshot
+    assert snapshot is not None
+    if snapshot.lexicon is None:
         texts = con.execute("SELECT chunk_id, chunk_text FROM chunks").fetchall()
-        _snapshot.lexicon = BM25.build(texts)
-    ids = _snapshot.lexicon.search(question, depth)
+        snapshot.lexicon = BM25.build(texts)
+    ids = snapshot.lexicon.search(question, depth)
     rows = con.execute(
         f"""SELECT chunk_id, source_path, modality, locator, chunk_text,
                    array_cosine_similarity(embedding, ?::FLOAT[{EMBED_DIM}])
@@ -1175,9 +1243,12 @@ def retrieve(question: str, k: int = 8) -> list[Hit]:
         raise FileNotFoundError("No index yet. Run: python -m src.rag index")
     k = max(1, k)
     depth = max(k, 40)
-    with connect(read_only=True) as con:
-        identity = require_current_index(read_manifest(con))
-        vector = cached_query_vector(question, identity=identity)
+    with catalog_read() as reading:
+        con = reading.open()
+        if reading.manifest is None:
+            reading.manifest = read_manifest(con)
+            reading.identity = require_current_index(reading.manifest)
+        vector = cached_query_vector(question, identity=reading.identity)
         dense = semantic_hits(con, vector, depth)
         lexical = _bm25_hits(con, question, vector, depth)
         # Retain exact identifiers, paths and addresses even when punctuation

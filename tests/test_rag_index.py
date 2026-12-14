@@ -296,6 +296,38 @@ engine.index_catalog(data_dir=root / "corpus")
         second = index_catalog(data_dir=self.data)
         self.assertEqual(first["snapshot_id"], second["snapshot_id"])
 
+    @unittest.skipIf(os.name == "nt", "Windows keeps the published file locked during reads")
+    def test_replace_between_search_and_read_keeps_text_and_image_together(self):
+        import pymupdf
+        from src.rag.images import page_images
+
+        self.file.unlink()
+        pdf = self.data / "source.pdf"
+        self.enterContext(patch.object(engine, "INDEX_DIR", self.root))
+        self.addCleanup(engine._close_snapshot)
+        def write_pdf(word):
+            with pymupdf.open() as doc:
+                doc.new_page().insert_text((30, 70), f"The indexed report contains {word} evidence on this page.")
+                doc.save(pdf)
+        write_pdf("original")
+        first = index_catalog(data_dir=self.data)
+        other = self.root / "other.duckdb"
+        write_pdf("replacement")
+        with patch.object(engine, "DB_PATH", other):
+            second = index_catalog(data_dir=self.data)
+        with engine.catalog_read() as read:
+            original = retrieve("evidence")
+            self.assertEqual(read.manifest["snapshot_id"], first["snapshot_id"])
+            old_image = page_images(original, 1)[0].jpeg
+            other.replace(engine.DB_PATH)
+            self.assertIn("original", engine.file_chunks(original[0].source_path)[0].chunk_text)
+            self.assertEqual(page_images(original, 1)[0].jpeg, old_image)
+        with engine.catalog_read() as read:
+            updated = retrieve("evidence")
+            self.assertEqual(read.manifest["snapshot_id"], second["snapshot_id"])
+            self.assertIn("replacement", updated[0].chunk_text)
+            self.assertNotEqual(page_images(updated, 1)[0].jpeg, old_image)
+
     @unittest.skipIf(os.name == "nt", "Windows readers release the file after every read")
     def test_reuse_stops_at_external_snapshot_replacement(self):
         self.addCleanup(engine._close_snapshot)

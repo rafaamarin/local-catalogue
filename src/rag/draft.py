@@ -190,15 +190,12 @@ def catalog_readings(
     load_file: Callable[[str], list[Hit]],
     cap: int = READING_CAP,
 ) -> list[Reading]:
-    """Load each source once. A failed load reads that anchor alone."""
+    """Load each source once from the pinned catalog."""
     by_source: dict[str, list[Hit]] = {}
     for anchor in anchors:
         if anchor.source_path in by_source:
             continue
-        try:
-            by_source[anchor.source_path] = list(load_file(anchor.source_path))
-        except Exception:
-            by_source[anchor.source_path] = []
+        by_source[anchor.source_path] = list(load_file(anchor.source_path))
     # A neighboring chunk belongs to just one citation. Reserve anchors first.
     from src.rag.ranking import page_key
 

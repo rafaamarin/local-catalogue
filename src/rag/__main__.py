@@ -342,44 +342,45 @@ def _catalog_turn(
         fit_prompt,
         panel_and_support,
     )
-    from src.rag.engine import INSUFFICIENT, is_spanish, short_quote
+    from src.rag.engine import INSUFFICIENT, catalog_read, is_spanish, short_quote
     from src.rag.steer import HYPOTHESIS_LABEL, hypothesis_request, steer_reply
     from src.rag.theme import color_scope, paint
 
     with color_scope(color):
-        query = resolve(question, recall.turns if recall else [])
-        emit = emit or (lambda step: None)
-        evidence = gather(question, limits, emit, query)
-        if not evidence.anchors:
-            panel, _, language = panel_and_support(question, evidence.hits, color=color, root=root)
-            _remember(recall, question, INSUFFICIENT[language], (), request=request)
-            traces = _cited_traces(trace_type, evidence.hits, root)
-            body = f"{LOW_CONFIDENCE}\n{panel}" if evidence.hits else panel
-            if hypothesis_request(question):
-                body = f"{explanation_text(HYPOTHESIS_LABEL)}\n\n{body}"
-            return turn_type(body, traces)
+        with catalog_read():
+            query = resolve(question, recall.turns if recall else [])
+            emit = emit or (lambda step: None)
+            evidence = gather(question, limits, emit, query)
+            if not evidence.anchors:
+                panel, _, language = panel_and_support(question, evidence.hits, color=color, root=root)
+                _remember(recall, question, INSUFFICIENT[language], (), request=request)
+                traces = _cited_traces(trace_type, evidence.hits, root)
+                body = f"{LOW_CONFIDENCE}\n{panel}" if evidence.hits else panel
+                if hypothesis_request(question):
+                    body = f"{explanation_text(HYPOTHESIS_LABEL)}\n\n{body}"
+                return turn_type(body, traces)
 
-        # Keep prompt slots, trace cards and /open aligned after trimming.
-        prior = recall.turns if recall else []
-        images = []
-        budget = limits
-        if limits.images:
-            from src.rag.images import IMAGE_ALLOWANCE, page_images
-
-            images = page_images(evidence.anchors, limits.images)
-            while images:
-                try:
-                    budget = replace(limits, context_tokens=limits.context_tokens - len(images) * IMAGE_ALLOWANCE)
-                    prompt = fit_prompt(question, evidence.readings, root, prior, budget)
-                    break
-                except ValueError:
-                    images.pop()
-        if not images:
+            # Keep prompt slots, trace cards and /open aligned after trimming.
+            prior = recall.turns if recall else []
+            images = []
             budget = limits
-            prompt = fit_prompt(question, evidence.readings, root, prior, limits)
-        images = [image for image in images if image.citation <= len(prompt.readings)]
-        readings = prompt.readings
-        packed = evidence.anchors[:len(readings)]
+            if limits.images:
+                from src.rag.images import IMAGE_ALLOWANCE, page_images
+
+                images = page_images(evidence.anchors, limits.images)
+                while images:
+                    try:
+                        budget = replace(limits, context_tokens=limits.context_tokens - len(images) * IMAGE_ALLOWANCE)
+                        prompt = fit_prompt(question, evidence.readings, root, prior, budget)
+                        break
+                    except ValueError:
+                        images.pop()
+            if not images:
+                budget = limits
+                prompt = fit_prompt(question, evidence.readings, root, prior, limits)
+            images = [image for image in images if image.citation <= len(prompt.readings)]
+            readings = prompt.readings
+            packed = evidence.anchors[:len(readings)]
         language = "es" if is_spanish(question) else "en"
         traces = _cited_traces(trace_type, packed, root)
         for trace, reading in zip(traces, readings):
