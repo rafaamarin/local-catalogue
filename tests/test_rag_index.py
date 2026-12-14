@@ -4,12 +4,16 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
 import duckdb
+
+from src.rag.session import Earlier, Session
 
 from src.rag.engine import (
     EMBED_DIM,
@@ -201,6 +205,71 @@ class ReliabilityTest(unittest.TestCase):
         self.enterContext(patch.dict(os.environ, RAG_EMBED_MODEL=str(model)))
         self.embed = self.enterContext(patch.object(engine, "embed_texts",
                                                    return_value=[[0.25] * EMBED_DIM]))
+
+    def test_corrupt_duckdb_rebuild_preserves_sessions(self):
+        saved = index_catalog(data_dir=self.data)
+        session = self.root / "sessions.sqlite3"
+        Session(session, "research").remember(Earlier("question", "original answer", ()))
+        engine._close_snapshot()
+        primary = engine.DB_PATH
+        damaged = primary.read_bytes()[:512]
+        primary.write_bytes(damaged)
+        with self.assertRaisesRegex(RuntimeError, "preserved"):
+            engine.read_manifest()
+        with self.assertRaisesRegex(RuntimeError, "--data"):
+            index_catalog()
+        self.assertEqual(primary.read_bytes(), damaged)
+        repaired = index_catalog(data_dir=self.data)
+        self.assertEqual(repaired["snapshot_id"], saved["snapshot_id"])
+        archive, = self.root.glob("*.recovery-*/db.duckdb")
+        self.assertEqual(archive.read_bytes(), damaged)
+        self.assertEqual(Session(session, "research").turns[-1].answer, "original answer")
+
+    def test_kill_before_and_after_publish_selects_one_complete_snapshot(self):
+        original = index_catalog(data_dir=self.data)
+        self.file.write_text("replacement")
+        code = """
+import os
+import sys
+from pathlib import Path
+from src.rag import engine
+root, point = Path(sys.argv[1]), sys.argv[2]
+engine.DB_PATH = root / "db.duckdb"
+engine.MANIFEST_PATH = root / "manifest.json"
+engine.embed_texts = lambda *a, **kw: [[0.25] * engine.EMBED_DIM]
+replace = Path.replace
+def interrupted(staged, target):
+    if target == engine.DB_PATH and point == "before":
+        os._exit(23)
+    result = replace(staged, target)
+    if target == engine.DB_PATH and point == "after":
+        os._exit(23)
+    return result
+Path.replace = interrupted
+engine.index_catalog(data_dir=root / "corpus")
+"""
+        for point, expected in (("before", "one"), ("after", "replacement")):
+            engine._close_snapshot()
+            process = subprocess.run([sys.executable, "-c", code, str(self.root), point],
+                                     capture_output=True, timeout=10)
+            self.assertEqual(process.returncode, 23, process.stderr)
+            manifest = engine.read_manifest()
+            self.assertEqual(manifest["snapshot_id"] == original["snapshot_id"], point == "before")
+            self.assertEqual(engine.stored_chunk_count(), manifest["chunk_count"])
+            self.assertIn(expected, engine.file_chunks(engine.rel_path(self.file))[0].chunk_text)
+
+    def test_mirror_failure_after_commit_is_nonfatal(self):
+        first = index_catalog(data_dir=self.data)
+        self.file.write_text("new evidence")
+        replace = Path.replace
+        def fail_mirror(source, target):
+            if target == engine.MANIFEST_PATH:
+                raise OSError("simulated mirror write failure")
+            return replace(source, target)
+        with patch.object(Path, "replace", fail_mirror), self.assertWarnsRegex(UserWarning, "mirror"):
+            second = index_catalog(data_dir=self.data)
+        self.assertNotEqual(first["snapshot_id"], second["snapshot_id"])
+        self.assertEqual(engine.read_manifest(), second)
 
     def test_same_model_name_different_revision_cannot_mix_vectors(self):
         prior = index_catalog(data_dir=self.data)

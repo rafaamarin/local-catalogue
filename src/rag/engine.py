@@ -13,12 +13,16 @@ import hashlib
 import json
 import os
 import re
+import shutil
+import uuid
+import warnings
 import tempfile
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 
 import duckdb
+from filelock import FileLock, Timeout
 
 from src.rag.ranking import BM25, Decision, fuse, terms
 
@@ -674,6 +678,23 @@ def _close_snapshot() -> None:
     _snapshot = None
 
 
+class IndexDamaged(RuntimeError):
+    def __init__(self):
+        super().__init__(f"Unreadable catalog preserved at {DB_PATH}. "
+                         "Rebuild with python -m src.rag index --data <verified-scope>.")
+
+
+def _open_catalog():
+    try:
+        return duckdb.connect(str(DB_PATH), read_only=True)
+    except duckdb.Error as exc:
+        if "lock" in str(exc).lower() or "permission" in str(exc).lower():
+            raise RuntimeError("Cannot access the catalog database. Close conflicting readers "
+                               "or check permissions, then retry.") from None
+        _close_snapshot()
+        raise IndexDamaged() from None
+
+
 def connect(read_only: bool = False) -> duckdb.DuckDBPyConnection:
     """Give each read a disposable cursor on the current published snapshot."""
     global _snapshot
@@ -688,9 +709,9 @@ def connect(read_only: bool = False) -> duckdb.DuckDBPyConnection:
         _close_snapshot()
         _snapshot = _Snapshot(key)
     if os.name == "nt":  # An open file could prevent replacement by another process.
-        return duckdb.connect(str(DB_PATH), read_only=True)
+        return _open_catalog()
     if _snapshot.db is None:
-        _snapshot.db = duckdb.connect(str(DB_PATH), read_only=True)
+        _snapshot.db = _open_catalog()
     return _snapshot.db.cursor()
 
 
@@ -783,26 +804,90 @@ def input_fingerprints(data_dir: Path) -> dict[str, str]:
 
 
 def read_manifest(con=None) -> dict:
-    """Metadata lives in the same snapshot as the vectors. Support legacy indexes."""
+    """Metadata lives in the same snapshot as the vectors."""
     if con is None:
         with connect(read_only=True) as db:
             return read_manifest(db)
     try:
-        return json.loads(con.execute("SELECT payload FROM catalog_metadata").fetchone()[0])
-    except duckdb.CatalogException:
-        return json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
+        rows = con.execute("SELECT payload FROM catalog_metadata").fetchall()
+        if len(rows) == 1:
+            payload = json.loads(rows[0][0])
+            if isinstance(payload, dict):
+                return payload
+    except (duckdb.Error, ValueError, TypeError):
+        pass
+    raise IndexDamaged()
+
+
+def _sync_directory(path: Path) -> None:
+    if os.name == "nt":
+        return
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def _validate_staged(path: Path, manifest: dict) -> None:
+    with duckdb.connect(str(path), read_only=True) as db:
+        if read_manifest(db) != manifest:
+            raise RuntimeError("Staged catalog metadata differs from the build.")
+        count, invalid, minimum = db.execute(f"""
+            SELECT count(*), count(*) FILTER (
+                WHERE array_length(embedding) <> {EMBED_DIM}
+                   OR list_count(list_filter(embedding, lambda v: v IS NULL OR NOT isfinite(v))) > 0),
+                min(array_cosine_similarity(embedding, embedding)) FROM chunks
+        """).fetchone()
+        if count != manifest["chunk_count"] or invalid or not 0.99 <= float(minimum or 0) <= 1.01:
+            raise RuntimeError("Staged catalog failed its vector integrity check.")
+        db.execute("SELECT length(hex(jpeg)) FROM page_images LIMIT 1").fetchone()
+
+
+def _preserve_damaged() -> None:
+    target = DB_PATH.parent / f"{DB_PATH.name}.recovery-{uuid.uuid4().hex}"
+    target.mkdir(mode=0o700)
+    wal = DB_PATH.with_suffix(DB_PATH.suffix + ".wal")
+    for path in (DB_PATH, wal):
+        if path.is_file():
+            saved = target / path.name
+            shutil.copyfile(path, saved)
+            with saved.open("rb") as file:
+                os.fsync(file.fileno())
+    _sync_directory(target)
+    _sync_directory(target.parent)
+    wal.unlink(missing_ok=True)
 
 
 def index_catalog(rebuild: bool = True, data_dir: Path | None = None) -> dict[str, object]:
-    if not rebuild and DB_PATH.exists():
-        manifest = read_manifest()
+    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        with FileLock(DB_PATH.parent / ".publish.lock", timeout=5):
+            return _index_catalog(rebuild, data_dir)
+    except Timeout:
+        raise RuntimeError("Another catalog build is in progress. Retry when it finishes.") from None
+
+
+def _index_catalog(rebuild: bool, data_dir: Path | None) -> dict[str, object]:
+    damaged = False
+    manifest = None
+    if DB_PATH.exists():
+        try:
+            manifest = read_manifest()
+        except IndexDamaged:
+            if data_dir is None or not rebuild:
+                raise
+            damaged = True
+    if manifest is not None and manifest.get("schema_version", 0) not in (0, INDEX_SCHEMA):
+        raise RuntimeError("Unsupported catalog schema. Use a compatible catalog version.")
+    if not rebuild and manifest is not None:
         require_current_index(manifest)
         data_dir = data_dir or ROOT / manifest.get("data_dir", "data")
         if (manifest["chunk_count"] == stored_chunk_count() > 0
                 and manifest.get("layout") == "blocks" and manifest.get("page_images")
                 and manifest.get("inputs") == input_fingerprints(data_dir)):
             return manifest
-    data_dir = data_dir or DATA_DIR
+    data_dir = data_dir or (ROOT / manifest["data_dir"] if manifest and manifest.get("data_dir") else DATA_DIR)
     inputs = input_fingerprints(data_dir)
     chunks, indexed, skipped, empty_pages = collect_chunks(data_dir)
     if not chunks:
@@ -844,13 +929,29 @@ def index_catalog(rebuild: bool = True, data_dir: Path | None = None) -> dict[st
         staged = Path(tmp) / DB_PATH.name
         payload = json.dumps(manifest, indent=2, ensure_ascii=False) + "\n"
         _build_database(staged, chunks, vectors, payload)
+        _validate_staged(staged, manifest)
+        with staged.open("rb") as file:
+            os.fsync(file.fileno())
         if input_fingerprints(data_dir) != inputs:
             raise RuntimeError("Catalog inputs changed during indexing. Retry the build.")
-        mirror = Path(tmp) / MANIFEST_PATH.name
-        mirror.write_text(payload, encoding="utf-8")
         _close_snapshot()
-        staged.replace(DB_PATH)  # single commit point for data and metadata
-        mirror.replace(MANIFEST_PATH)  # human-readable copy only
+        if damaged:
+            _preserve_damaged()
+        try:
+            staged.replace(DB_PATH)
+        except OSError:
+            raise RuntimeError("Could not replace the catalog. Close active readers and retry "
+                               "python -m src.rag index with the same --data scope.") from None
+        try:
+            _sync_directory(DB_PATH.parent)
+        except OSError:
+            warnings.warn("Catalog published, but its directory could not be synced.", stacklevel=2)
+        try:
+            mirror = Path(tmp) / MANIFEST_PATH.name
+            mirror.write_text(payload, encoding="utf-8")
+            mirror.replace(MANIFEST_PATH)
+        except OSError:
+            warnings.warn("Catalog published, but the inspection mirror could not be updated.", stacklevel=2)
     print(f"wrote {manifest['vector_db_path']} chunks={len(chunks)}")
     return manifest
 
@@ -885,11 +986,6 @@ def _build_database(path: Path, chunks: list[Chunk], vectors: list[list[float]],
             for chunk, vector in zip(chunks, vectors, strict=True)
         ]
         con.executemany("INSERT INTO chunks VALUES (?, ?, ?, ?, ?, ?)", rows)
-        probe = con.execute(
-            "SELECT min(array_cosine_similarity(embedding, embedding)) FROM chunks"
-        ).fetchone()
-        if probe is None or not 0.99 <= float(probe[0]) <= 1.01:
-            raise RuntimeError(f"cosine self-similarity failed: {probe}")
 
 
 def content_tokens(question: str) -> list[str]:

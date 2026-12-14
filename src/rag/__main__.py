@@ -556,7 +556,10 @@ def main() -> None:
     if args.cmd == "index":
         from src.rag.engine import index_catalog
 
-        manifest = index_catalog(rebuild=True, data_dir=args.data)
+        try:
+            manifest = index_catalog(rebuild=True, data_dir=args.data)
+        except (RuntimeError, OSError, ValueError) as exc:
+            raise SystemExit(str(exc)) from None
         print(f"chunk_count={manifest['chunk_count']}")
         return
     if args.cmd == "ask":
@@ -564,7 +567,10 @@ def main() -> None:
         from src.rag.theme import terminal_color
         from src.rag.view import render_ask
 
-        answer = answer_question(args.question, k=args.k)
+        try:
+            answer = answer_question(args.question, k=args.k)
+        except (RuntimeError, OSError, ValueError) as exc:
+            raise SystemExit(str(exc)) from None
         root = Path(__file__).resolve().parents[2]
         print(render_ask(args.question, answer, color=terminal_color(), root=root))
         return
