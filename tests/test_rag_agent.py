@@ -38,6 +38,35 @@ class AgentTest(unittest.TestCase):
         self.assertEqual([t.locator for t in turn.traces], ["p. 1", "p. 9"])
         self.assertIn("Beta counts 22 stars [2].", turn.text)
 
+    def test_large_first_neighborhood_cannot_starve_comparison(self):
+        alpha = Hit("a", "notes.pdf", "pdf", "p. 1",
+                    "Alpha counts 11 stars. " + "Background text. " * 100, .9)
+        users = []
+        def complete(_system, user, **kwargs):
+            users.append(user)
+            return Completion("Alpha counts 11 stars [1]. Beta counts 22 stars [2].")
+        with (patch("src.rag.engine.retrieve", side_effect=[[alpha], [self.beta]]),
+              patch("src.rag.engine.file_chunks", return_value=[alpha, self.beta]),
+              patch("src.rag.__main__.complete_chat", side_effect=complete)):
+            turn = _chat_turn("Compare Alpha and Beta", limits=Options(evidence_chars=300))
+        self.assertIn("Alpha counts 11", users[0])
+        self.assertIn("Beta counts 22", users[0])
+        self.assertEqual([trace.locator for trace in turn.traces], ["p. 1", "p. 9"])
+
+    def test_duplicate_first_secondary_hit_uses_next_distinct_page(self):
+        with (patch("src.rag.engine.retrieve", side_effect=[[self.alpha], [self.alpha, self.beta]]),
+              patch("src.rag.engine.file_chunks", return_value=[self.alpha, self.beta])):
+            evidence = gather("Compare Alpha and Beta", Options(), lambda event: None)
+        self.assertEqual([hit.chunk_id for hit in evidence.anchors], ["a", "b"])
+
+    def test_missing_side_disclosed_without_invented_evidence(self):
+        with (patch("src.rag.engine.retrieve", side_effect=[[self.alpha], []]),
+              patch("src.rag.engine.file_chunks", return_value=[self.alpha]),
+              patch("src.rag.__main__.complete_chat", return_value=Completion("Alpha counts 11 stars [1]."))):
+            turn = _chat_turn("Compare Alpha and Beta")
+        self.assertIn("Missing evidence for: Beta", turn.text)
+        self.assertEqual(len(turn.traces), 1)
+
     def test_partial_match_warns_in_ask_and_chat_without_blocking_the_writer(self):
         from src.rag.engine import answer_question
         from src.rag.view import render_ask

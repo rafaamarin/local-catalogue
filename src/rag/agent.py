@@ -25,6 +25,7 @@ class Evidence:
     anchors: list[engine.Hit]
     readings: list[Reading]
     low_confidence: bool
+    clauses: tuple[str, ...] = ()
 
 
 def plan(question: str) -> list[str]:
@@ -40,27 +41,33 @@ def plan(question: str) -> list[str]:
     return steps
 
 
-def _covered(clause: str, readings: list[Reading]) -> bool:
-    words = {w for w in terms(clause) if len(w) >= 4 and w not in
+def _covers(clause: str, text: str) -> bool:
+    names = engine.name_phrases(clause)
+    if names:
+        normalized = " ".join(text.casefold().split())
+        return all(name.casefold() in normalized for name in names)
+    words = {word for word in terms(clause) if len(word) >= 4 and word not in
              {"what", "where", "when", "which", "that", "this", "were", "does", "with", "from"}}
-    if not words:
-        return True
-    return any(len(words.intersection(terms(r.text))) * 2 >= len(words) for r in readings)
+    return bool(words) and len(words.intersection(terms(text))) * 2 >= len(words)
+
+
+def missing_sides(clauses: tuple[str, ...], readings: list[Reading]) -> list[str]:
+    return [clause for clause in clauses if not any(_covers(clause, r.text) for r in readings)]
 
 
 def gather(question: str, limits: Options, emit: Callable[[Step], None],
            resolved: str | None = None) -> Evidence:
     queries = plan(question)
+    clauses = tuple(queries[1:])
     queries[0] = resolved or question
     attribute = set(terms(question)) if resolved and resolved != question else set()
     emit(Step("plan", "check both parts" if len(queries) > 1 else "look up sources"))
     load = lru_cache(maxsize=None)(engine.file_chunks)
     hits = {}
     chosen = {}
-    readings = []
     low_confidence = False
     for i, query in enumerate(queries):
-        if i and _covered(query, readings):
+        if i and any(_covers(query, hit.chunk_text) for hit in chosen.values()):
             continue
         emit(Step("retrieve", "catalog" if not i else "missing evidence"))
         found, decision = engine.lookup(query, limits.k)
@@ -74,21 +81,17 @@ def gather(question: str, limits: Options, emit: Callable[[Step], None],
                            key=lambda h: len(attribute.intersection(terms(h.chunk_text))))
             accepted = [best_chunk(hit) for hit in accepted]
         if i:
-            # Prioritize a new supporting page without displacing the main anchor.
-            accepted = accepted[:1]
+            accepted = [hit for hit in found if page_key(hit) not in chosen and _covers(query, hit.chunk_text)][:1]
+        elif clauses:
+            required = [next((hit for hit in found if _covers(clause, hit.chunk_text)), None) for clause in clauses]
+            accepted = [hit for hit in required if hit is not None] or accepted[:1]
         fresh = {page_key(h): h for h in accepted if page_key(h) not in chosen}
         if not fresh:
             continue
-        emit(Step("read", f"{len(fresh)} new passages" if len(fresh) > 1 else "one new passage"))
-        proposed = fresh
-        if chosen:
-            first = next(iter(chosen))
-            proposed = {first: chosen[first], **fresh, **chosen}
-        passages = catalog_readings(list(proposed.values()), load, limits.evidence_chars)
-        if i and not _covered(query, passages):
-            continue
+        chosen.update(fresh)
         low_confidence |= decision == Decision.LOW
-        chosen, readings = proposed, passages
+        emit(Step("read", f"{len(fresh)} new passages" if len(fresh) > 1 else "one new passage"))
+    readings = catalog_readings(list(chosen.values()), load, limits.evidence_chars)
     if not chosen:
         emit(Step("stop", "no supporting passage"))
-    return Evidence(list(hits.values()), list(chosen.values()), readings, low_confidence)
+    return Evidence(list(hits.values()), list(chosen.values()), readings, low_confidence, clauses)

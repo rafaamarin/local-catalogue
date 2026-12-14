@@ -52,6 +52,7 @@ class Reading:
     span: str
     text: str
     truncated: bool = False
+    anchor: Hit | None = None
 
 
 @dataclass(frozen=True)
@@ -129,7 +130,7 @@ def _one_reading(anchor: Hit, siblings: list[Hit], cap: int = READING_CAP,
     if assigned is not None:
         assigned.update(h.chunk_id for h in used)
     return Reading(anchor.source_path, _span(anchor, used), "\n\n".join(parts),
-                   sum(len(h.chunk_text) for h in ordered) > cap)
+                   sum(len(h.chunk_text) for h in ordered) > cap, anchor)
 
 
 def _ordered(anchor: Hit, pool: list[Hit]) -> list[Hit]:
@@ -542,8 +543,18 @@ class Prompt:
     truncated: bool
 
 
+def _shared_budget(sizes: list[int], room: int) -> list[int]:
+    assigned = [0] * len(sizes)
+    order = sorted(range(len(sizes)), key=sizes.__getitem__)
+    for left, idx in enumerate(order):
+        assigned[idx] = min(sizes[idx], max(0, room) // (len(order) - left))
+        room -= assigned[idx]
+    return assigned
+
+
 def fit_prompt(question: str, readings: list[Reading], root: Path | None,
-               prior: Sequence[Earlier], limits: Options, *, subject: str = "") -> Prompt:
+               prior: Sequence[Earlier], limits: Options, *, subject: str = "",
+               reserve_anchors: bool = False) -> Prompt:
     """Reserve the output first. Drop history before displacing the question."""
     base = reading_message(question, [], root, subject=subject)
     room = limits.input_bytes - len(READING.encode()) - len(base.encode())
@@ -556,13 +567,21 @@ def fit_prompt(question: str, readings: list[Reading], root: Path | None,
     kept = []
     remaining = limits.evidence_chars
     truncated = list(prior) != history
-    for i, reading in enumerate(readings, 1):
-        header = f"[{i}] {display_path(reading.source_path, root)} | {reading.span}\n"
+    headers = [f"[{i}] {display_path(r.source_path, root)} | {r.span}\n"
+               for i, r in enumerate(readings, 1)]
+    char_sizes = [len(r.text) for r in readings]
+    byte_sizes = [len(r.text.encode()) for r in readings]
+    if reserve_anchors and readings:
+        # Reserve each selected anchor before spending the remaining space on nearby text.
+        char_sizes = _shared_budget(char_sizes, remaining)
+        byte_sizes = _shared_budget(byte_sizes, room - sum(len(h.encode()) + 2 for h in headers))
+    for i, (reading, header, max_chars, max_bytes) in enumerate(
+            zip(readings, headers, char_sizes, byte_sizes, strict=True), 1):
         room -= len(header.encode()) + (2 if kept else 0)
         if room <= 0 or not remaining:
             truncated = True
             break
-        text = reading.text[:remaining].encode()[:room].decode(errors="ignore")
+        text = reading.text[:min(remaining, max_chars)].encode()[:min(room, max_bytes)].decode(errors="ignore")
         if not text:
             truncated = True
             break
@@ -573,7 +592,7 @@ def fit_prompt(question: str, readings: list[Reading], root: Path | None,
             pages = [int(p) for p in re.findall(r"(?m)^\[pdf\] .*? \| (?:p\. |page:)(\d+)", text)]
             if pages:
                 span = f"p. {min(pages)}" + (f"-{max(pages)}" if len(set(pages)) > 1 else "")
-        kept.append(Reading(reading.source_path, span, text))
+        kept.append(replace(reading, span=span, text=text))
         room -= len(text.encode())
         remaining -= len(text)
     if not kept:

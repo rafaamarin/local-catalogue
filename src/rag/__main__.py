@@ -407,7 +407,7 @@ def _catalog_turn(
     emit=None,
     request: Request | None = None,
 ):
-    from src.rag.agent import Step, gather
+    from src.rag.agent import Step, gather, missing_sides
     from src.rag.ranking import LOW_CONFIDENCE
     from src.rag.chat import explanation_text, trace_lines
     from src.rag.draft import (
@@ -440,26 +440,29 @@ def _catalog_turn(
                     body = f"{explanation_text(HYPOTHESIS_LABEL)}\n\n{body}"
                 return turn_type(body, traces)
 
-            # Keep prompt slots, trace cards and /open aligned after trimming.
+            def pack(budget):
+                return fit_prompt(question, evidence.readings, root, prior, budget, subject=subject,
+                                  reserve_anchors=bool(evidence.clauses))
+
             images = []
             budget = limits
+            prompt = pack(budget)
             if limits.images:
                 from src.rag.images import IMAGE_ALLOWANCE, page_images
 
-                images = page_images(evidence.anchors, limits.images)
+                images = page_images([r.anchor for r in prompt.readings], limits.images)
                 while images:
                     try:
                         budget = replace(limits, context_tokens=limits.context_tokens - len(images) * IMAGE_ALLOWANCE)
-                        prompt = fit_prompt(question, evidence.readings, root, prior, budget, subject=subject)
+                        prompt = pack(budget)
                         break
                     except ValueError:
                         images.pop()
-            if not images:
-                budget = limits
-                prompt = fit_prompt(question, evidence.readings, root, prior, limits, subject=subject)
+                if not images:
+                    budget = limits
             images = [image for image in images if image.citation <= len(prompt.readings)]
             readings = prompt.readings
-            packed = evidence.anchors[:len(readings)]
+            packed = [reading.anchor for reading in readings]
             manifest = catalog.manifest or {}
             snapshot_id = manifest.get("snapshot_id")
             hashes = manifest.get("inputs", {})
@@ -475,6 +478,8 @@ def _catalog_turn(
         for trace, ref in zip(traces, refs):
             trace.ref, trace.snapshot_id = ref, snapshot_id
         lines = trace_lines(traces)
+        for missing in missing_sides(evidence.clauses, readings):
+            lines += f"\nMissing evidence for: {missing}"
         if evidence.low_confidence:
             lines += "\n" + LOW_CONFIDENCE
         for image in images:
