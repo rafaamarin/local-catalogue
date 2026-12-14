@@ -1,3 +1,4 @@
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -13,6 +14,53 @@ from src.rag.session import Session, resolve
 
 
 class SessionTest(unittest.TestCase):
+    def legacy(self, path):
+        with sqlite3.connect(path) as db:
+            db.executescript("""
+                CREATE TABLE sessions(name TEXT PRIMARY KEY);
+                CREATE TABLE turns(id INTEGER PRIMARY KEY, session TEXT, question TEXT,
+                                   answer TEXT, cited TEXT, hint TEXT);
+                INSERT INTO sessions VALUES ('orbit');
+                INSERT INTO turns VALUES (42, 'orbit', '¿Qué?', 'Órbita', '["c"]', 'hint');
+            """)
+
+    def test_migrate_unversioned_twice_preserves_ids_and_unicode(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "sessions.db"
+            self.legacy(path)
+            self.assertEqual(Session(path, "orbit", 0).turns, [])
+            self.assertEqual(Session(path, "orbit").turns[0].answer, "Órbita")
+            with sqlite3.connect(path) as db:
+                self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (1,))
+                self.assertEqual(db.execute(
+                    "SELECT id, question, cited, hint, search_text, kind, refs FROM turns"
+                ).fetchone(), (42, "¿Qué?", '["c"]', "hint", "¿Qué?", "legacy", "[]"))
+            self.assertEqual(len(list(path.parent.glob("*.backup-*"))), 1)
+
+    def test_migration_failure_rolls_back_version_and_rows(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "sessions.db"
+            self.legacy(path)
+            with sqlite3.connect(path) as db:
+                db.execute("CREATE INDEX turns_session_id ON turns(id)")
+            with self.assertRaises(sqlite3.OperationalError):
+                Session(path, "orbit")
+            with sqlite3.connect(path) as db:
+                self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (0,))
+                self.assertEqual(db.execute("SELECT * FROM turns").fetchone(),
+                                 (42, "orbit", "¿Qué?", "Órbita", '["c"]', "hint"))
+
+    def test_future_schema_is_read_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "sessions.db"
+            self.legacy(path)
+            with sqlite3.connect(path) as db:
+                db.execute("PRAGMA user_version=2")
+            saved = path.read_bytes()
+            with self.assertRaisesRegex(ValueError, "Unsupported"):
+                Session(path, "new")
+            self.assertEqual(path.read_bytes(), saved)
+
     def test_restart_restores_full_turns_and_keeps_only_budgeted_prompt(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "sessions.db"

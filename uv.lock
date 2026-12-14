@@ -967,6 +967,7 @@ version = "0.1.0"
 source = { virtual = "." }
 dependencies = [
     { name = "duckdb" },
+    { name = "filelock" },
     { name = "httpx" },
     { name = "openpyxl" },
     { name = "pandas" },
@@ -989,6 +990,7 @@ notebook = [
 [package.metadata]
 requires-dist = [
     { name = "duckdb", specifier = ">=2.0.0" },
+    { name = "filelock" },
     { name = "httpx", specifier = ">=0.28.1" },
     { name = "ipykernel", marker = "extra == 'notebook'", specifier = ">=7.4.0" },
     { name = "mlx-embeddings", marker = "extra == 'notebook'", specifier = ">=0.1.0" },
