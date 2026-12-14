@@ -8,7 +8,7 @@ The catalog surface is `python -m src.rag`. `start` reuses the saved scope or in
 
 Do not load the notebook model while the writer server is up. Do not start a second model server. If the server does not answer, the turn says the model is unreachable. Do not launch another copy.
 
-The writer contract and `RAG_EMBED_MODEL` are in `README.md`: `RAG_LLM_URL`, `RAG_LLM_MODEL`, the `/v1/models` lookup, and the configurable completion limit (default 1,500 tokens). Keep runtime options in `src/rag/options.py` and update the README contract and tests together. Reserve output before packing context and disclose truncation. The Apple Silicon profile in `scripts/mac_writer.env` uses `mlx-community/gemma-4-12B-it-4bit` via `mlx-vlm==0.8.4` for text and images. See `docs-review/GENERATOR.md`. Keep model discovery for other servers.
+The writer contract and `RAG_EMBED_MODEL` are in `README.md`: `RAG_LLM_URL`, `RAG_LLM_MODEL`, the `/v1/models` lookup, and the configurable completion limit (default 1,500 tokens). The optional CPU writer profile uses 3 hits, 2,000 history characters, 4,000 evidence characters, 8,192 context tokens and 256 output tokens, with images opt-in. Individual CLI flags override environment variables, which override profiles. Keep runtime options in `src/rag/options.py` and update the README contract and tests together. Reserve output before packing context and disclose truncation. The Apple Silicon profile in `scripts/mac_writer.env` uses `mlx-community/gemma-4-12B-it-4bit` via `mlx-vlm==0.8.4` for text and images. See `docs-review/GENERATOR.md`. Keep model discovery for other servers.
 
 ## Memory
 

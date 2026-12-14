@@ -138,18 +138,21 @@ Rebuild the index when files or the embedding model change. Each rebuild validat
 
 ## Runtime budgets
 
-CLI flags take precedence over environment variables. Set the context limit to match the running writer. Check `.venv/bin/python -m src.rag chat --help` for the effective interface.
+Individual CLI flags take precedence over individual environment variables, then
+`--profile` or `RAG_PROFILE`, then the generic defaults. Set the context limit to match the running writer.
+Use `RAG_PROFILE=cpu` for a small local writer. The sourced Mac profile selects `mac` by default.
+Both profiles keep images opt-in, and evaluation keeps its own retrieval cutoff. Check `.venv/bin/python -m src.rag chat --help` for the effective interface.
 
-| Flag | Environment | Default | Applies to |
-| --- | --- | ---: | --- |
-| `--k` or `-k` | `RAG_K` | 8 | Retrieved candidates for ask, draft and chat |
-| `--history-chars` | `RAG_HISTORY_CHARS` | 12000 | Recent conversation characters for chat |
-| `--evidence-chars` | `RAG_EVIDENCE_CHARS` | 24000 | Shared catalog evidence characters |
-| `--context-tokens` | `RAG_CONTEXT_TOKENS` | 32768 | Total writer context |
-| `--max-tokens` | `RAG_MAX_TOKENS` | 1500 | Reserved answer tokens |
-| `--images` | `RAG_IMAGES` | 0 | Maximum rendered pages for draft and chat |
+| Flag | Environment | Generic / Mac | CPU | Applies to |
+| --- | --- | ---: | ---: | --- |
+| `--k` or `-k` | `RAG_K` | 8 | 3 | Retrieved candidates for ask, draft and chat |
+| `--history-chars` | `RAG_HISTORY_CHARS` | 12000 | 2000 | Recent conversation characters for chat |
+| `--evidence-chars` | `RAG_EVIDENCE_CHARS` | 24000 | 4000 | Shared catalog evidence characters |
+| `--context-tokens` | `RAG_CONTEXT_TOKENS` | 32768 | 8192 | Total writer context |
+| `--max-tokens` | `RAG_MAX_TOKENS` | 1500 | 256 | Reserved answer tokens |
+| `--images` | `RAG_IMAGES` | 0 | 0 | Maximum rendered pages for draft and chat |
 
-The client reserves the output and 128 template tokens, then counts each UTF-8 byte of message text as one token. This conservative estimate for byte-level tokenizers can leave room unused. Actual tokenization and template size depend on the server. Oversized questions fail locally. The terminal discloses clipped catalog input and writer length stops. The numeric guard sees only supplied evidence. Structured findings notes remain whole or fail the combined budget check.
+The client reserves the output and 128 template tokens, then counts each UTF-8 byte of message text as one token. This conservative estimate for byte-level tokenizers can leave room unused. Actual tokenization and template size depend on the server. Oversized questions fail locally. The terminal discloses shortened history, clipped selected passages, omitted images and writer length stops. The numeric guard sees only supplied evidence. Structured findings notes remain whole or fail the combined budget check.
 
 ## PDF images
 

@@ -484,8 +484,8 @@ def _catalog_turn(
             lines += "\n" + LOW_CONFIDENCE
         for image in images:
             lines += f"\n  [{image.citation}] Image · p. {image.page}"
-        if prompt.truncated:
-            lines += "\nContext truncated to fit the configured budget."
+        for notice in prompt.notices:
+            lines += "\n" + notice
 
         def complete() -> Reply:
             emit(Step("answer", "local writer"))

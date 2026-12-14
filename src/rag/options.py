@@ -29,7 +29,16 @@ class Options:
             raise ValueError("Context must fit output tokens plus template and input.")
 
 
+_PROFILES = {
+    "cpu": Options(k=3, history_chars=2000, evidence_chars=4000, context_tokens=8192,
+                   max_tokens=256),
+    "mac": Options(),
+}
+
+
 def add_options(parser: argparse.ArgumentParser, *, search_only: bool = False) -> None:
+    parser.add_argument("--profile", choices=tuple(_PROFILES),
+                        help="writer budgets from RAG_PROFILE or this override")
     for field in fields(Options):
         if search_only and field.name != "k":
             continue
@@ -38,9 +47,25 @@ def add_options(parser: argparse.ArgumentParser, *, search_only: bool = False) -
         flags = ["--" + name.replace("_", "-")]
         if name == "k":
             flags.append("-k")
-        parser.add_argument(*flags, type=int, default=os.getenv(env, field.default),
-                            help=f"{env} (default {field.default})")
+        parser.add_argument(*flags, type=int, help=f"{env} (generic default {field.default})")
 
 
 def options(args: argparse.Namespace) -> Options:
-    return Options(**{f.name: getattr(args, f.name, f.default) for f in fields(Options)})
+    name = getattr(args, "profile", None) or os.getenv("RAG_PROFILE")
+    if name and name not in _PROFILES:
+        raise ValueError("RAG_PROFILE must be cpu or mac.")
+    defaults = _PROFILES.get(name, Options())
+    selected = {}
+    for field in fields(Options):
+        flag = getattr(args, field.name, None)
+        env = "RAG_" + field.name.upper()
+        if flag is not None:
+            selected[field.name] = flag
+        elif env in os.environ:
+            try:
+                selected[field.name] = int(os.environ[env])
+            except ValueError:
+                raise ValueError(f"{env} must be an integer.") from None
+        else:
+            selected[field.name] = getattr(defaults, field.name)
+    return Options(**selected)

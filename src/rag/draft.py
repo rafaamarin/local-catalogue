@@ -540,7 +540,7 @@ def _claims(text: str) -> list[str]:
 class Prompt:
     user: str
     readings: list[Reading]
-    truncated: bool
+    notices: tuple[str, ...] = ()
 
 
 def _shared_budget(sizes: list[int], room: int) -> list[int]:
@@ -566,7 +566,10 @@ def fit_prompt(question: str, readings: list[Reading], root: Path | None,
 
     kept = []
     remaining = limits.evidence_chars
-    truncated = list(prior) != history
+    notices = []
+    if list(prior) != history:
+        notices.append("Earlier conversation shortened to fit the configured budget.")
+    clipped = False
     headers = [f"[{i}] {display_path(r.source_path, root)} | {r.span}\n"
                for i, r in enumerate(readings, 1)]
     char_sizes = [len(r.text) for r in readings]
@@ -579,13 +582,16 @@ def fit_prompt(question: str, readings: list[Reading], root: Path | None,
             zip(readings, headers, char_sizes, byte_sizes, strict=True), 1):
         room -= len(header.encode()) + (2 if kept else 0)
         if room <= 0 or not remaining:
-            truncated = True
+            clipped = True
             break
         text = reading.text[:min(remaining, max_chars)].encode()[:min(room, max_bytes)].decode(errors="ignore")
         if not text:
-            truncated = True
+            clipped = True
             break
-        truncated |= reading.truncated or text != reading.text
+        if reading.anchor is not None:
+            clipped |= reading.anchor.chunk_text not in text
+        else:
+            clipped |= reading.truncated or text != reading.text
         span = reading.span
         if len(text) < len(reading.text):
             # A trimmed prefix may no longer contain every page in the original span.
@@ -597,4 +603,6 @@ def fit_prompt(question: str, readings: list[Reading], root: Path | None,
         remaining -= len(text)
     if not kept:
         raise ValueError("No room for evidence. Increase --context-tokens or reduce --max-tokens.")
-    return Prompt(reading_message(question, kept, root, history, subject=subject), kept, truncated)
+    if clipped:
+        notices.append("Selected evidence clipped to fit the configured budget.")
+    return Prompt(reading_message(question, kept, root, history, subject=subject), kept, tuple(notices))

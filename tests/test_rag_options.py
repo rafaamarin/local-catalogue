@@ -19,11 +19,31 @@ class BudgetTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 options(parser.parse_args(args))
 
+    def test_profile_precedence_and_multibyte_fit(self):
+        parser = argparse.ArgumentParser()
+        add_options(parser)
+        with patch.dict(os.environ, {"RAG_PROFILE": "cpu", "RAG_K": "5"}, clear=True):
+            self.assertEqual(options(parser.parse_args([])), Options(5, 2000, 4000, 8192, 256, 0))
+            explicit = options(parser.parse_args(["--profile", "mac", "-k", "2"]))
+            self.assertEqual(explicit, Options(k=2))
+        reading = Reading("source.txt", "lines:1-1", "é" * 20000)
+        prompt = fit_prompt("¿Pregunta?", [reading], None, [], explicit)
+        self.assertLessEqual(len((READING + prompt.user).encode()), explicit.input_bytes)
+
+    def test_only_real_clipping_warns(self):
+        from src.rag.engine import Hit
+        hit = Hit("abc", "file.pdf", "pdf", "p. 1", "Anchor evidence.", .8)
+        page = Reading("file.pdf", "p. 1-2", "Anchor evidence. " + "Nearby detail. " * 100, True, hit)
+        full_anchor = fit_prompt("question", [page], None, [], Options(evidence_chars=30))
+        self.assertEqual(full_anchor.notices, ())
+        clipped = fit_prompt("question", [page], None, [], Options(evidence_chars=5))
+        self.assertEqual(clipped.notices, ("Selected evidence clipped to fit the configured budget.",))
+
     def test_joint_budget_covers_question_headers_and_multibyte_evidence(self):
         limits = Options(context_tokens=2500, max_tokens=500)
         page = Reading("file.pdf", "p. 1", "é" * 2000)
         prompt = fit_prompt("question", [page], None, [Earlier("q", "L"*2000, ())], limits)
-        self.assertTrue(prompt.truncated)
+        self.assertTrue(prompt.notices)
         self.assertNotIn("Earlier:", prompt.user)
         self.assertNotIn("�", prompt.user)
         self.assertLessEqual(len((READING + prompt.user).encode()), limits.input_bytes)
@@ -35,7 +55,7 @@ class BudgetTest(unittest.TestCase):
     def test_omitted_evidence_is_not_in_the_guard_corpus(self):
         pages = [Reading("a", "p. 1", "hello world"), Reading("b", "p. 2", "secret")]
         result = fit_prompt("?", pages, None, [], Options(evidence_chars=5))
-        self.assertTrue(result.truncated)
+        self.assertTrue(result.notices)
         self.assertEqual([r.text for r in result.readings], ["hello"])
         self.assertNotIn("secret", result.user)
 
