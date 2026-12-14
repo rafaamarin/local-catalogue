@@ -69,6 +69,8 @@ class SourceRef:
 
 @dataclass(frozen=True)
 class Earlier:
+    """Keep the shown answer as context even when no citation is verified."""
+
     question: str
     answer: str
     cited: tuple[str, ...]
@@ -242,11 +244,9 @@ def earlier_block(turns: Sequence[Earlier] | None) -> str:
         return ""
     parts: list[str] = []
     for turn in turns:
-        verified = turn.kind in ("", "cited")
-        cited = ", ".join(turn.cited) if verified else ""
-        answer = turn.answer if verified else ""
+        cited = ", ".join(turn.cited) if turn.kind in ("", "cited") else ""
         cited_line = f"Cited: {cited}" if cited else "Cited:"
-        parts.append(f"Question: {turn.question}\nAnswer: {answer}\n{cited_line}")
+        parts.append(f"Question: {turn.question}\nAnswer: {turn.answer}\n{cited_line}")
     return "Earlier:\n" + "\n\n".join(parts)
 
 

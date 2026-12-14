@@ -215,6 +215,70 @@ for n in range(6):
                 full.new("../escape")
             self.assertEqual(Session(path, "orbit", 0).turns, [])
 
+    def test_shown_answers_survive_resume_as_context_only(self):
+        from io import StringIO
+        from src.rag.__main__ import _chat_turn, _interactive_chat
+        from src.rag.draft import Completion
+        from src.rag.options import Options
+
+        question = "How many stars does Alpha count?"
+        followup = "How many stars does Beta count?"
+        alpha = engine.Hit("alpha", "stars.pdf", "pdf", "p. 1", "Alpha counts 11 stars.", .9)
+        beta = engine.Hit("beta", "stars.pdf", "pdf", "p. 2", "Beta counts 22 stars.", .9)
+        with (tempfile.TemporaryDirectory() as tmp,
+              patch("src.rag.__main__.__file__", str(Path(tmp) / "src/rag/__main__.py")),
+              patch.object(engine, "read_manifest", return_value={}),
+              patch.object(engine, "require_current_index"),
+              patch.object(engine, "retrieve") as retrieve,
+              patch.object(engine, "file_chunks") as chunks,
+              patch("src.rag.__main__.complete_chat") as writer):
+            path = Path(tmp) / "rag_index/sessions.sqlite3"
+            path.parent.mkdir()
+            path.with_name("catalog.duckdb").touch()
+            for kind, completion, cited in (
+                ("uncited", Completion("Alpha has 11 stars."), ()),
+                ("excerpt", Completion("Alpha has 22 stars [1]."), ()),
+                ("mixed", Completion("Alpha has 11 stars [1]. They shine brightly."), ("alpha",)),
+                ("cited", Completion("Alpha has 11 stars [1].", "length"), ("alpha",)),
+            ):
+                with self.subTest(kind=kind):
+                    retrieve.return_value = chunks.return_value = [alpha]
+                    writer.return_value = completion
+                    turn = _chat_turn(question, recall=Session(path, kind))
+                    shown = turn.text.split("\nExplanation\n")[1]
+                    reopened = Session(path, kind)
+                    turn_id, saved = reopened.history()[0]
+                    self.assertEqual((saved.kind, saved.answer, saved.cited), (kind, shown, cited))
+                    self.assertEqual(reopened.turns, [saved])
+
+                    retrieve.return_value = chunks.return_value = [beta]
+                    writer.return_value = Completion("Beta counts 11 stars [1].")
+                    commands = f"/resume {kind}\n/last\n/history\n/thread\n{followup}\n"
+                    with (patch("sys.stdin", StringIO(commands)),
+                          patch("sys.stdout", new_callable=StringIO) as output):
+                        _interactive_chat("other", Options())
+                    # No live references in this catalog. Even a stored slot cannot supply evidence.
+                    window = f"Earlier:\nQuestion: {question}\nAnswer: {shown}\nCited:"
+                    self.assertIn(f"Question: {question}\n{shown}\n"
+                                  f"Turn {turn_id} · {kind}\nQuestion: {question}\n{shown}\n{window}\n",
+                                  output.getvalue())
+                    self.assertEqual(writer.call_args.args[1].partition(f"\n\nQuestion: {followup}")[0], window)
+                    self.assertEqual(reopened.latest().answer, "Closest excerpt\nBeta counts 22 stars.")
+
+    def test_missing_saved_answers_are_marked_only_on_read(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "sessions.db"
+            session = Session(path, "orbit")
+            session.remember(Earlier("first", "", ()))
+            session.remember(Earlier("second", "saved", ()))
+            with sqlite3.connect(path) as db:
+                db.execute("UPDATE turns SET answer=NULL WHERE question='second'")
+            reopened = Session(path, "orbit")
+            self.assertEqual([turn.answer for turn in reopened.turns], ["[No answer recorded]"] * 2)
+            with sqlite3.connect(path) as db:
+                self.assertEqual(db.execute("SELECT answer FROM turns ORDER BY id").fetchall(),
+                                 [("",), (None,)])
+
     def test_new_clears_openable_traces(self):
         with tempfile.TemporaryDirectory() as tmp:
             chat = Session(Path(tmp) / "test.db", "one")

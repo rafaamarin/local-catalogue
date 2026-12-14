@@ -578,9 +578,10 @@ def _catalog_turn(
             return turn_type(shown(note, failed=True), traces)
         cited = tuple(dict.fromkeys(packed[slot-1].chunk_id for slot in reply.cited_slots))
         hint = source_hint(packed[reply.cited_slots[0]-1]) if reply.kind == "cited" else ""
-        _remember(recall, question, reply.text, cited, hint, request=request, kind=reply.kind,
+        answer = "\n".join((reply.text, *reply.notices))
+        _remember(recall, question, answer, cited, hint, request=request, kind=reply.kind,
                   refs=refs, snapshot_id=snapshot_id, search_text=query)
-        return turn_type(shown("\n".join((reply.text, *reply.notices))), traces)
+        return turn_type(shown(answer), traces)
 
 
 def _findings_turn(

@@ -320,7 +320,8 @@ class Session:
             if row_id not in self._warned:
                 warnings.warn(f"Session turn {row_id} has malformed references.", stacklevel=2)
                 self._warned.add(row_id)
-        return Earlier(question, answer, cited, hint if kind == "cited" else "", kind, refs, snapshot, search_text)
+        return Earlier(question, answer or "[No answer recorded]", cited, hint if kind == "cited" else "",
+                       kind, refs, snapshot, search_text)
 
     def history(self, before: int | None = None, limit: int = 10) -> list[tuple[int, Earlier]]:
         if before is not None and not 0 < before <= 2**63 - 1:
