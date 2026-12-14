@@ -22,6 +22,29 @@ if TYPE_CHECKING:
     from src.rag.engine import Hit
 
 
+_FORMAT_SUFFIX = re.compile(
+    r"(?<=[?!.])\s+(?:"
+    r"cite (?:it|(?:the |your )?(?:passages?|sources?)|(?:using )?passage numbers)"
+    r"(?: (?:in brackets|like \[\d+\]|as \[\d+\]))?"
+    r"|(?:answer|respond|reply) in (?:one|two|three|[1-3]|a single) sentences?"
+    r"(?: (?:ending with|with) (?:the )?passage numbers? in brackets(?:, like \[\d+\])?)?"
+    r")\.?\s*\Z", re.I,
+)
+
+
+@dataclass(frozen=True)
+class Query:
+    original: str
+    search_text: str
+
+
+def split_query(question: str) -> Query:
+    search = question.strip()
+    while match := _FORMAT_SUFFIX.search(search):
+        search = search[:match.start()]
+    return Query(question, search)
+
+
 def source_hint(hit: Hit) -> str:
     body = hit.chunk_text.partition("\n")[2] or hit.chunk_text
     return " ".join(body.split())[:180]
@@ -245,10 +268,10 @@ class Session:
         return db.execute("SELECT coalesce(max(id), 0) FROM turns WHERE session=?",
                           (self.name,)).fetchone()[0]
 
-    _SELECT = "SELECT id, question, answer, cited, hint, kind, refs, snapshot_id FROM turns"
+    _SELECT = "SELECT id, question, answer, cited, hint, kind, refs, snapshot_id, search_text FROM turns"
 
     def _turn(self, row) -> Earlier:
-        row_id, question, answer, ids, hint, kind, raw_refs, snapshot = row
+        row_id, question, answer, ids, hint, kind, raw_refs, snapshot, search_text = row
         try:
             cited = _text_array(ids)
             items = json.loads(raw_refs)
@@ -264,7 +287,7 @@ class Session:
             if row_id not in self._warned:
                 warnings.warn(f"Session turn {row_id} has malformed references.", stacklevel=2)
                 self._warned.add(row_id)
-        return Earlier(question, answer, cited, hint if kind == "cited" else "", kind, refs, snapshot)
+        return Earlier(question, answer, cited, hint if kind == "cited" else "", kind, refs, snapshot, search_text)
 
     def latest(self) -> Earlier | None:
         with self._connect() as db:
@@ -320,7 +343,7 @@ class Session:
                 db.execute("""INSERT INTO turns(session, question, answer, cited, hint,
                               request_id, search_text, kind, refs, snapshot_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                            (self.name, turn.question, turn.answer, json.dumps(turn.cited), turn.hint,
-                            request.id, turn.question, turn.kind or ("cited" if turn.cited else "uncited"),
+                            request.id, turn.search_text or turn.question, turn.kind or ("cited" if turn.cited else "uncited"),
                             json.dumps([asdict(ref) for ref in turn.refs]), turn.snapshot_id))
         self.refresh()
         if conflict:

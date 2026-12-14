@@ -75,6 +75,7 @@ class Earlier:
     kind: str = ""
     refs: tuple[SourceRef, ...] = ()
     snapshot_id: str | None = None
+    search_text: str = ""
 
 
 _LOC_PAGE_RE = re.compile(r"^(?:p\. (\d+)|page:(\d+))")

@@ -13,7 +13,7 @@ import httpx
 
 from src.rag.draft import Completion, Earlier, Reply, SourceRef, thread_text
 from src.rag.options import Options, add_options, options
-from src.rag.session import Request, Session, active_chat, maintain, resolve, source_hint
+from src.rag.session import Request, Session, active_chat, maintain, resolve, source_hint, split_query
 
 if TYPE_CHECKING:
     from src.rag.images import PageImage
@@ -136,10 +136,10 @@ def complete_chat(system: str, user: str, limits: Options = Options(),
 
 def _remember(recall, question: str, answer: str, cited: tuple[str, ...], hint: str = "",
               *, request: Request | None = None, kind: str = "",
-              refs: tuple[SourceRef, ...] = (), snapshot_id: str | None = None) -> None:
+              refs: tuple[SourceRef, ...] = (), snapshot_id: str | None = None, search_text: str = "") -> None:
     if recall is None:
         return
-    turn = Earlier(question, answer, cited, hint, kind, refs, snapshot_id)
+    turn = Earlier(question, answer, cited, hint, kind, refs, snapshot_id, search_text)
     if request is None:
         recall.remember(turn)
     else:
@@ -374,12 +374,14 @@ def _catalog_turn(
 
         with catalog_read() as catalog:
             prior = _verified_prior(recall.turns if recall else [], root)
-            query = resolve(question, prior)
+            search = split_query(question).search_text
+            query = resolve(search, prior)
             emit = emit or (lambda step: None)
-            evidence = gather(question, limits, emit, query)
+            evidence = gather(search, limits, emit, query)
             if not evidence.anchors:
-                panel, _, language = panel_and_support(question, evidence.hits, color=color, root=root)
-                _remember(recall, question, INSUFFICIENT[language], (), request=request, kind="insufficient")
+                panel, _, language = panel_and_support(search, evidence.hits, color=color, root=root)
+                _remember(recall, question, INSUFFICIENT[language], (), request=request, kind="insufficient",
+                          search_text=query)
                 traces = _cited_traces(trace_type, evidence.hits, root)
                 body = f"{LOW_CONFIDENCE}\n{panel}" if evidence.hits else panel
                 if hypothesis_request(question):
@@ -442,7 +444,7 @@ def _catalog_turn(
                 raw = complete_chat(READING, prompt.user, limits=limits)
             reply = guard_cited(plain(raw.text), readings, language)
             if reply.kind == "excerpt":
-                quote = short_quote(readings[0].text, question)
+                quote = short_quote(readings[0].text, search)
                 label = "Pasaje más cercano" if language == "es" else "Closest excerpt"
                 reply = replace(reply, text=f"{label}\n{quote}")
             if hypothesis_request(question) and not reply.text.startswith(HYPOTHESIS_LABEL):
@@ -452,7 +454,7 @@ def _catalog_turn(
         def shown(paragraph: str, *, failed: bool = False) -> str:
             body = explanation_text(paragraph, failed=failed)
             if failed:
-                body += "\n\n" + short_quote(readings[0].text, question)
+                body += "\n\n" + short_quote(readings[0].text, search)
             return paint("dim", lines) + "\n\n" + body
 
         try:
@@ -462,12 +464,12 @@ def _catalog_turn(
         except Exception as exc:
             note = _writer_failure(exc)
             _remember(recall, question, note, (), request=request, kind="error",
-                      refs=refs, snapshot_id=snapshot_id)
+                      refs=refs, snapshot_id=snapshot_id, search_text=query)
             return turn_type(shown(note, failed=True), traces)
         cited = tuple(dict.fromkeys(packed[slot-1].chunk_id for slot in reply.cited_slots))
         hint = source_hint(packed[reply.cited_slots[0]-1]) if reply.kind == "cited" else ""
         _remember(recall, question, reply.text, cited, hint, request=request, kind=reply.kind,
-                  refs=refs, snapshot_id=snapshot_id)
+                  refs=refs, snapshot_id=snapshot_id, search_text=query)
         return turn_type(shown("\n".join((reply.text, *reply.notices))), traces)
 
 

@@ -16,7 +16,7 @@ from pathlib import Path
 from src.rag import engine
 from src.rag.draft import Earlier
 from src.rag.ranking import Decision
-from src.rag.session import resolve, source_hint
+from src.rag.session import resolve, source_hint, split_query
 
 
 @dataclass(frozen=True)
@@ -181,7 +181,7 @@ def measure(cases: list[Case], k: int, followups: str | None = None) -> list[Obs
                 if case.turn == 1:
                     history.clear()
                 start = time.perf_counter()
-                query = case.question
+                query = split_query(case.question).search_text
                 if followups == "resolved":
                     query = resolve(query, history)
                 elif followups == "legacy" and history and len(engine.content_tokens(query)) < 4:

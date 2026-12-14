@@ -189,6 +189,38 @@ for n in range(6):
             self.assertIn("* two", "".join(output))
             self.assertNotIn("private", "".join(output))
 
+    def test_style_suffixes_share_queries_hits_and_cache_key(self):
+        from src.rag.__main__ import _chat_turn
+        from src.rag.draft import Completion
+
+        bare = "What stores Hubble's power?"
+        styled = bare + " Answer in one sentence ending with the passage number in brackets, like [1]."
+        hit = engine.Hit("c", "facts.pdf", "pdf", "p. 2", "Large batteries store Hubble's power.", .8)
+        with (tempfile.TemporaryDirectory() as temp,
+              patch.object(engine, "retrieve", return_value=[hit]) as search,
+              patch.object(engine, "file_chunks", return_value=[hit]),
+              patch("src.rag.__main__.complete_chat", return_value=Completion(
+                  "Batteries store Hubble's power [1].")) as writer):
+            session = Session(Path(temp) / "sessions.db", "orbit")
+            first = _chat_turn(bare)
+            second = _chat_turn(styled, recall=session)
+            self.assertEqual(first.traces, second.traces)
+            self.assertEqual([call.args[0] for call in search.call_args_list], [bare, bare])
+            self.assertIn(styled, writer.call_args.args[1])
+            self.assertEqual(session.latest().question, styled)
+            self.assertEqual(session.latest().search_text, bare)
+
+    def test_literal_citation_question_and_identifiers_are_preserved(self):
+        from src.rag.session import split_query
+
+        for question in ("What do citations like [1] mean?", "What is DOI 10.1000/ABC?",
+                         'What does "Cite the passage like [1]." mean?',
+                         "What are its limits? Use only page 2 of the HST fact sheet.",
+                         "Who wrote it? Cite the source NASA-113."):
+            self.assertEqual(split_query(question).search_text, question)
+        self.assertEqual(split_query("What stores power? Cite the passage like [1].").search_text,
+                         "What stores power?")
+
     def test_followup_uses_predicted_citation_and_no_gold_or_other_dialogue(self):
         cases = load_cases(Path("eval/nasa_followups_v1.jsonl"), "dev", True)
         fake = engine.Hit("123", "file", "pdf", "p. 1", "header\npredicted evidence", 1)

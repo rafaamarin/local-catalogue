@@ -1402,8 +1402,11 @@ def format_answer(question: str, hits: list[Hit], grounded: list[Hit]) -> str:
 
 
 def answer_question(question: str, k: int = 8) -> Answer:
-    hits, decision = lookup(question, k)
-    grounded = supporting_hits(question, hits)
-    text = format_answer(question, hits, grounded)
+    from src.rag.session import split_query
+
+    search = split_query(question).search_text
+    hits, decision = lookup(search, k)
+    grounded = supporting_hits(search, hits)
+    text = format_answer(search, hits, grounded)
     language = "es" if is_spanish(question) else "en"
     return Answer(text=text, hits=hits, sufficient=bool(grounded), language=language, decision=decision)
