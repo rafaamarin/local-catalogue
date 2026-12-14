@@ -11,7 +11,7 @@ from src.rag import engine
 from src.rag.chat import Turn, Trace, run_chat
 from src.rag.draft import earlier_block
 from src.rag.evaluation import load_cases, measure
-from src.rag.session import Earlier, Session, SessionConflict, resolve
+from src.rag.session import Earlier, Session, SessionConflict, SessionDamaged, maintain, resolve
 
 
 class SessionTest(unittest.TestCase):
@@ -99,6 +99,56 @@ class SessionTest(unittest.TestCase):
             reopened.remember(Earlier("different", "do not replace", ()), request)
             self.assertEqual([turn.answer for turn in reopened.turns], ["answer"])
             self.assertEqual(Session(path, "other").turns[0].answer, "saved")
+
+    def test_bad_cited_json_keeps_other_turns(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "sessions.db"
+            session = Session(path, "orbit")
+            session.remember(Earlier("first", "first answer", ("c1",), "first hint"))
+            session.remember(Earlier("second", "second answer", ("c2",), "unsafe hint"))
+            with sqlite3.connect(path) as db:
+                db.execute("UPDATE turns SET cited='[' WHERE id=2")
+            with self.assertWarnsRegex(UserWarning, "malformed"):
+                recovered = Session(path, "orbit")
+            self.assertEqual([turn.answer for turn in recovered.turns],
+                             ["first answer", "second answer"])
+            self.assertEqual(recovered.turns[-1].cited, ())
+            self.assertEqual(recovered.turns[-1].hint, "")
+
+    def test_zero_byte_and_truncated_session_are_preserved(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "sessions.db"
+            Session(path, "orbit").remember(Earlier("question", "saved", ()))
+            for content in (path.read_bytes()[:512], b""):
+                path.write_bytes(content)
+                with self.assertRaisesRegex(SessionDamaged, "preserved"):
+                    Session(path, "orbit")
+                self.assertEqual(path.read_bytes(), content)
+
+    def test_restore_verified_backup_reopens_last_committed_turn(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "sessions.db"
+            backup = path.with_name("backup.db")
+            Session(path, "orbit").remember(Earlier("question", "private answer", ()))
+            maintain(path, backup, restore=False)
+            path.write_bytes(b"damaged")
+            with patch.object(Path, "replace", side_effect=InterruptedError):
+                with self.assertRaises(InterruptedError):
+                    maintain(path, backup, restore=True)
+            self.assertEqual(path.read_bytes(), b"damaged")
+            self.assertIn("last turn 1", maintain(path, backup, restore=True))
+            self.assertEqual(Session(path, "orbit").turns[0].answer, "private answer")
+            self.assertTrue(any(saved.read_bytes() == b"damaged"
+                                for saved in path.parent.glob("*.recovery-*/sessions.db")))
+
+    def test_locked_db_is_not_corruption(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "sessions.db"
+            Session(path, "orbit")
+            with sqlite3.connect(path) as db, patch("src.rag.session._TIMEOUT", .05):
+                db.execute("BEGIN EXCLUSIVE")
+                with self.assertRaisesRegex(RuntimeError, "busy"):
+                    Session(path, "orbit")
 
     def test_restart_restores_full_turns_and_keeps_only_budgeted_prompt(self):
         with tempfile.TemporaryDirectory() as tmp:

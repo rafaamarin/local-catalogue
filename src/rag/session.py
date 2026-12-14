@@ -4,6 +4,9 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
+import tempfile
+import warnings
 import sqlite3
 import uuid
 from contextlib import contextmanager, closing
@@ -11,7 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from filelock import FileLock
+from filelock import FileLock, Timeout
 
 from src.rag.draft import Earlier, THREAD_CAP, fit_turns
 
@@ -82,12 +85,14 @@ def _backup(db, target: Path) -> None:
         raise
 
 
+_CURRENT = {**_LEGACY, "turns": _LEGACY["turns"] + tuple(
+    (name, kind, 0) for name, kind in _TURN_COLUMNS.items())}
+
+
 def migrate(db, path: Path) -> None:
     version = _version(db)
     layout = _schema(db)
-    current = {**_LEGACY, "turns": _LEGACY["turns"] + tuple(
-        (name, kind, 0) for name, kind in _TURN_COLUMNS.items())}
-    if version == _SCHEMA and layout == current:
+    if version == _SCHEMA and layout == _CURRENT:
         return
     if version != 0 or layout not in ({}, _LEGACY):
         raise ValueError("Unsupported session database schema.")
@@ -111,6 +116,102 @@ def migrate(db, path: Path) -> None:
         db.execute(f"PRAGMA user_version={_SCHEMA}")
 
 
+class SessionDamaged(RuntimeError):
+    def __init__(self, path: Path):
+        super().__init__(f"Session database damaged and preserved at {path}. "
+                         "Use chat --restore-from with a verified backup.")
+
+
+def _maintenance(path: Path):
+    return FileLock(path.with_suffix(".maintenance.lock"), timeout=_TIMEOUT)
+
+
+@contextmanager
+def _db_errors(path: Path):
+    try:
+        yield
+    except Timeout:
+        raise RuntimeError("Session database is busy. Retry shortly.") from None
+    except sqlite3.Error as exc:
+        code = getattr(exc, "sqlite_errorcode", 0) & 255
+        if code in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+            raise RuntimeError("Session database is busy. Retry shortly.") from None
+        if code in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB):
+            raise SessionDamaged(path) from None
+        if code in (sqlite3.SQLITE_PERM, sqlite3.SQLITE_READONLY, sqlite3.SQLITE_CANTOPEN):
+            raise RuntimeError(f"Cannot access session database at {path}.") from None
+        raise
+
+
+def _text_array(raw: str) -> tuple[str, ...]:
+    items = json.loads(raw)
+    if not isinstance(items, list) or not all(isinstance(item, str) for item in items):
+        raise ValueError("Expected an array of text values")
+    return tuple(items)
+
+
+def _check_existing(path: Path) -> None:
+    if path.exists() and path.stat().st_size == 0:
+        raise SessionDamaged(path)
+
+
+@contextmanager
+def active_chat(path: Path):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with _db_errors(path), _maintenance(path):
+        lease = FileLock(path.with_name(f"{path.name}.chat-{uuid.uuid4().hex}.lock"))
+        lease.acquire()
+    try:
+        yield
+    finally:
+        with _maintenance(path):
+            lease.release()
+            Path(lease.lock_file).unlink(missing_ok=True)
+
+
+def maintain(path: Path, other: Path, *, restore: bool) -> str:
+    if path.resolve() == other.resolve():
+        raise ValueError("Choose a separate file for the session backup.")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    source = other if restore else path
+    with _db_errors(source), _maintenance(path):
+        if restore:
+            for marker in path.parent.glob(f"{path.name}.chat-*.lock"):
+                try:
+                    with FileLock(marker, timeout=0):
+                        pass
+                except Timeout:
+                    raise ValueError("Close other chats before restoring sessions.") from None
+                marker.unlink(missing_ok=True)
+        _check_existing(source)
+        if not source.is_file():
+            raise ValueError(f"Session database missing at {source}.")
+        with tempfile.TemporaryDirectory(dir=path.parent) as temp:
+            target = Path(temp) / path.name if restore else other
+            with closing(sqlite3.connect(source.resolve().as_uri() + "?mode=ro", uri=True,
+                                         timeout=_TIMEOUT)) as db:
+                if _version(db) != _SCHEMA or _schema(db) != _CURRENT:
+                    raise ValueError("Unsupported session backup schema.")
+                _backup(db, target)
+            with closing(sqlite3.connect(target)) as checked:
+                last = checked.execute("SELECT coalesce(max(id), 0) FROM turns").fetchone()[0]
+            if restore:
+                with target.open("rb") as staged:
+                    os.fsync(staged.fileno())
+                family = [path, *(path.with_name(path.name + suffix)
+                                  for suffix in ("-wal", "-shm", "-journal"))]
+                if any(file.exists() for file in family):
+                    preserved = path.parent / f"{path.name}.recovery-{uuid.uuid4().hex}"
+                    preserved.mkdir(mode=0o700)
+                    for file in family:
+                        if file.exists():
+                            shutil.copyfile(file, preserved / file.name)
+                    for sidecar in family[1:]:
+                        sidecar.unlink(missing_ok=True)
+                target.replace(path)
+    return f"Session {'restored' if restore else 'backup saved'} · last turn {last}."
+
+
 @dataclass(frozen=True)
 class Request:
     session: str
@@ -131,8 +232,10 @@ class Session:
         self.name = name or self._generate()
         self._validate(self.name)
         self.turns: list[Earlier] = []
-        with FileLock(path.with_suffix(".maintenance.lock"), timeout=_TIMEOUT):
-            with self._connect() as db:
+        self._warned: set[int] = set()
+        with _db_errors(path), _maintenance(path):
+            _check_existing(path)
+            with closing(sqlite3.connect(path, timeout=_TIMEOUT)) as db:
                 migrate(db, path)
         with self._connect() as db:
             db.execute("INSERT OR IGNORE INTO sessions VALUES (?)", (self.name,))
@@ -148,11 +251,18 @@ class Session:
             head = self._head(db)
             turns = []
             if self.budget > 0:
-                rows = db.execute("""SELECT question, answer, cited, hint, kind FROM turns
+                rows = db.execute("""SELECT id, question, answer, cited, hint, kind FROM turns
                                      WHERE session=? ORDER BY id DESC""", (self.name,))
                 size = 0
-                for q, a, ids, hint, kind in rows:
-                    turns.append(Earlier(q, a, tuple(json.loads(ids)), hint if kind != "legacy" else ""))
+                for row_id, q, a, ids, hint, kind in rows:
+                    try:
+                        cited = _text_array(ids)
+                    except (TypeError, ValueError):
+                        cited, hint = (), ""
+                        if row_id not in self._warned:
+                            warnings.warn(f"Session turn {row_id} has malformed references.", stacklevel=2)
+                            self._warned.add(row_id)
+                    turns.append(Earlier(q, a, cited, hint if kind != "legacy" else ""))
                     size += len(q) + len(a)
                     if size >= self.budget:
                         break
@@ -164,8 +274,11 @@ class Session:
 
     @contextmanager
     def _connect(self):
-        with closing(sqlite3.connect(self.path, timeout=_TIMEOUT)) as db, db:
-            yield db
+        with _db_errors(self.path), _maintenance(self.path):
+            _check_existing(self.path)
+            uri = self.path.resolve().as_uri() + "?mode=rw"
+            with closing(sqlite3.connect(uri, uri=True, timeout=_TIMEOUT)) as db, db:
+                yield db
 
     @staticmethod
     def _generate() -> str:

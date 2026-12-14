@@ -14,7 +14,7 @@ import httpx
 
 from src.rag.draft import Earlier, thread_text
 from src.rag.options import Options, add_options, options
-from src.rag.session import Request, Session, resolve, source_hint
+from src.rag.session import Request, Session, active_chat, maintain, resolve, source_hint
 
 if TYPE_CHECKING:
     from src.rag.images import PageImage
@@ -203,6 +203,15 @@ def _writer_failure(exc: Exception) -> str:
 
 
 def _chat(name: str | None, limits: Options) -> int:
+    path = Path(__file__).resolve().parents[2] / "rag_index/sessions.sqlite3"
+    try:
+        with active_chat(path):
+            return _interactive_chat(name, limits)
+    except (RuntimeError, ValueError, OSError) as exc:
+        raise SystemExit(str(exc)) from None
+
+
+def _interactive_chat(name: str | None, limits: Options) -> int:
     import importlib.util
     import sys
 
@@ -505,6 +514,9 @@ def main() -> None:
     chat_parser.add_argument("--guide", action="store_true", help="print the how-to and exit")
 
     chat_parser.add_argument("--session", help="resume a named local conversation")
+    maintenance = chat_parser.add_mutually_exclusive_group()
+    maintenance.add_argument("--backup-to", type=Path)
+    maintenance.add_argument("--restore-from", type=Path)
     add_options(chat_parser)
 
     evaluate = sub.add_parser("eval", help="measure PDF page retrieval without the writer")
@@ -633,6 +645,14 @@ def main() -> None:
         print(turn.text)
         return
     if args.cmd == "chat":
+        if args.backup_to or args.restore_from:
+            path = Path(__file__).resolve().parents[2] / "rag_index/sessions.sqlite3"
+            try:
+                print(maintain(path, args.restore_from or args.backup_to,
+                               restore=args.restore_from is not None))
+            except (RuntimeError, ValueError, OSError) as exc:
+                raise SystemExit(str(exc)) from None
+            return
         if args.guide:
             from src.rag.chat import HOWTO
 
