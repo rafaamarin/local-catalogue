@@ -41,7 +41,13 @@ def plan(question: str) -> list[str]:
     return steps
 
 
+_CONTENTS_ENTRY = re.compile(r"(?:[.·]\s*){3,}\d+\s*$")
+
+
 def _covers(clause: str, text: str) -> bool:
+    text = "\n".join(line for line in text.splitlines()
+                     if not line.startswith(("[pdf] ", "[table] ", "[text] ", "[dataset] "))
+                     and not _CONTENTS_ENTRY.search(line))
     names = engine.name_phrases(clause)
     if names:
         normalized = " ".join(text.casefold().split())

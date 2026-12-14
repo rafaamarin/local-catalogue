@@ -435,8 +435,12 @@ def _quantities(text: str) -> list[tuple[str, str]]:
     from src.rag.ranking import terms
 
     found = []
-    for match in _QUANTITY.finditer(text.casefold()):
+    text = text.casefold()
+    for match in _QUANTITY.finditer(text):
         number, multiplier, unit = match.groups()
+        if number in ("one", "uno") and re.search(r"\b(?:each|this|that|which|cada)\s+$",
+                                                     text[:match.start()]):
+            continue
         if unit in _NONUNITS:
             unit = None
         if not unit and not multiplier and number in _NUMBER_WORDS:

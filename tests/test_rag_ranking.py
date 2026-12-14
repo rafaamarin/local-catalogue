@@ -39,6 +39,14 @@ class RankingTest(unittest.TestCase):
                        "The machine weighs 1,000 pounds and the rotor is 200 pounds.", .8)
         self.assertEqual(decide(question, [evidence]), Decision.ANSWER)
 
+    def test_ratio_supplement_brings_the_actual_denominator_into_view(self):
+        from src.rag.engine import _operand_excerpt
+        rotor = Hit("a", "file.pdf", "pdf", "p. 2 c2", "The rotor weighs 200 pounds.", .8)
+        machine = Hit("b", "file.pdf", "pdf", "p. 2 c1",
+                      "[pdf] file.pdf | p. 2 c1\nThe machine weighs 1,000 pounds. "
+                      + "The weight is comparable to other equipment. " * 10, 0)
+        self.assertEqual(_operand_excerpt(rotor, machine).chunk_text, "The machine weighs 1,000 pounds.")
+
     def test_subject_match_does_not_prove_missing_attribute(self):
         from src.rag.engine import warning_reason
         question = "What alloy is used in the rotor of the mixer?"

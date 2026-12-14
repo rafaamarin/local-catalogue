@@ -53,6 +53,13 @@ class AgentTest(unittest.TestCase):
         self.assertIn("Beta counts 22", users[0])
         self.assertEqual([trace.locator for trace in turn.traces], ["p. 1", "p. 9"])
 
+    def test_comparison_skips_contents_entries_that_only_name_a_side(self):
+        toc = Hit("toc", "notes.pdf", "pdf", "p. 3", "Beta . . . . . . . . 9", .95)
+        with (patch("src.rag.engine.retrieve", side_effect=[[self.alpha, toc], [toc, self.beta]]),
+              patch("src.rag.engine.file_chunks", return_value=[self.alpha, toc, self.beta])):
+            evidence = gather("Compare Alpha and Beta", Options(), lambda event: None)
+        self.assertEqual([hit.chunk_id for hit in evidence.anchors], ["a", "b"])
+
     def test_duplicate_first_secondary_hit_uses_next_distinct_page(self):
         with (patch("src.rag.engine.retrieve", side_effect=[[self.alpha], [self.alpha, self.beta]]),
               patch("src.rag.engine.file_chunks", return_value=[self.alpha, self.beta])):
@@ -135,6 +142,8 @@ class AgentTest(unittest.TestCase):
         for claim in ("Tres baterías.", "Two million people.", "There were two people."):
             self.assertEqual(guard_cited(claim, pages, "en").kind, "excerpt")
         self.assertEqual(guard_cited("Two million meters across [1].", pages, "en").kind, "cited")
+        wheels = [Reading("a", "p. 2", "Four 100-pound wheels shift the machine.")]
+        self.assertEqual(guard_cited("Each one weighs 100 pounds [1].", wheels, "en").kind, "cited")
 
     def test_mixed_reply_never_promotes_invalid_claims(self):
         pages = [Reading("a", "p. 2", "Six large batteries store power. 11.5 volts. 546 miles.")]

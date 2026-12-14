@@ -20,7 +20,7 @@ import warnings
 import tempfile
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import lru_cache
 from pathlib import Path
 from threading import RLock
@@ -1433,6 +1433,20 @@ def format_answer(question: str, hits: list[Hit], grounded: list[Hit]) -> str:
     return "\n".join(lines)
 
 
+def _operand_excerpt(anchor: Hit, candidate: Hit) -> Hit | None:
+    from src.rag.draft import _quantities
+
+    def body(hit):
+        return hit.chunk_text.partition("\n")[2] if hit.chunk_text.startswith("[") else hit.chunk_text
+
+    known = set(_quantities(body(anchor)))
+    units = {unit for _, unit in known if unit}
+    for sentence in re.split(r"(?<=[.!?])\s+", " ".join(body(candidate).split())):
+        if any(unit in units and (number, unit) not in known for number, unit in _quantities(sentence)):
+            return replace(candidate, chunk_text=sentence)
+    return None
+
+
 def answer_question(question: str, k: int = 8) -> Answer:
     from src.rag.session import split_query
 
@@ -1449,7 +1463,7 @@ def answer_question(question: str, k: int = 8) -> Answer:
             anchor = grounded[0]
             peers = [hit for hit in file_chunks(anchor.source_path)
                      if hit.chunk_id != anchor.chunk_id and page_key(hit) == page_key(anchor)]
-            supporting = next((hit for hit in peers if _same_unit_operands([anchor, hit])), None)
+            supporting = next((excerpt for peer in peers if (excerpt := _operand_excerpt(anchor, peer))), None)
             if supporting:
                 grounded = [anchor, supporting]
                 notice = notice.replace(_OPERAND_NOTICE, "").rstrip()
