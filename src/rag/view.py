@@ -51,7 +51,7 @@ def render_ask(
         lines.extend(
             _box(
                 title,
-                _panel_body(question, grounded, lang, width - 4, answer.sufficient),
+                _panel_body(question, grounded, answer.hits, lang, width - 4, answer.sufficient),
                 width,
             )
         )
@@ -67,6 +67,7 @@ def render_ask(
 def _panel_body(
     question: str,
     grounded: list[Hit],
+    ranked: list[Hit],
     lang: str,
     inner: int,
     sufficient: bool,
@@ -84,7 +85,8 @@ def _panel_body(
             for line in _wrap_quote(_present_quote(hit.chunk_text, question), inner)
         )
         body.append(_Row(""))
-        body.append(_Row(_meta(hit.source_path, hit.locator, inner, hit.similarity), "dim"))
+        cosine = hit.similarity if hit in ranked else None
+        body.append(_Row(_meta(hit.source_path, hit.locator, inner, cosine), "dim"))
     body.append(_Row(""))
     body.extend(_Row(line) for line in _sentences(CLOSING[lang], inner))
     return body

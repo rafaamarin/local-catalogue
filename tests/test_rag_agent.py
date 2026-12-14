@@ -130,6 +130,12 @@ class AgentTest(unittest.TestCase):
         for text in ("[1]", "They found 7 fish. [1]", "Fishing. [2]"):
             self.assertEqual(guard_cited(text, pages, "en").kind, "excerpt")
 
+    def test_written_counts_and_multipliers_keep_their_units(self):
+        pages = [Reading("a", "p. 2", "Dos baterías grandes. Two million meters across.")]
+        for claim in ("Tres baterías.", "Two million people.", "There were two people."):
+            self.assertEqual(guard_cited(claim, pages, "en").kind, "excerpt")
+        self.assertEqual(guard_cited("Two million meters across [1].", pages, "en").kind, "cited")
+
     def test_mixed_reply_never_promotes_invalid_claims(self):
         pages = [Reading("a", "p. 2", "Six large batteries store power. 11.5 volts. 546 miles.")]
         reply = guard_cited("Six large batteries store power [1]. Hubble uses stored energy. "

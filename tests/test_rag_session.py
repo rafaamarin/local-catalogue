@@ -100,6 +100,43 @@ class SessionTest(unittest.TestCase):
             self.assertEqual([turn.answer for turn in reopened.turns], ["answer"])
             self.assertEqual(Session(path, "other").turns[0].answer, "saved")
 
+    def test_kill_before_commit_and_after_commit_before_acknowledgement(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "sessions.db"
+            Session(path, "orbit")
+            code = """
+import os
+import sqlite3
+import sys
+from pathlib import Path
+from src.rag.session import Earlier, Request, Session
+session = Session(Path(sys.argv[1]), "orbit")
+point = sys.argv[2]
+request = Request("orbit", 0, "fixed-request")
+connect = sqlite3.connect
+def instrument(*args, **kwargs):
+    db = connect(*args, **kwargs)
+    def trace(sql):
+        if sql.upper() == "COMMIT":
+            os._exit(41)
+    db.set_trace_callback(trace)
+    return db
+if point == "before":
+    sqlite3.connect = instrument
+else:
+    session.refresh = lambda: os._exit(42)
+session.remember(Earlier("question", "committed answer", ()), request)
+"""
+            before = subprocess.run([sys.executable, "-c", code, str(path), "before"], timeout=10)
+            self.assertEqual(before.returncode, 41)
+            self.assertEqual(Session(path, "orbit").turns, [])
+            after = subprocess.run([sys.executable, "-c", code, str(path), "after"], timeout=10)
+            self.assertEqual(after.returncode, 42)
+            from src.rag.session import Request
+            reopened = Session(path, "orbit")
+            reopened.remember(Earlier("question", "ignored replay", ()), Request("orbit", 0, "fixed-request"))
+            self.assertEqual([turn.answer for turn in reopened.turns], ["committed answer"])
+
     def test_bad_cited_json_keeps_other_turns(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "sessions.db"

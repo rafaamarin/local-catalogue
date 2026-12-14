@@ -414,14 +414,20 @@ _NUMBER_WORDS = dict(zip(
     ("one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve"),
     map(str, range(1, 13)), strict=True,
 ))
+_NUMBER_WORDS.update(zip(
+    ("uno", "dos", "tres", "cuatro", "cinco", "seis", "siete", "ocho", "nueve", "diez", "once", "doce"),
+    map(str, range(1, 13)), strict=True,
+))
 _QUANTITY = re.compile(
     r"(?<![\w.,])([+-]?\d+(?:[.,]\d+)*|"
     + "|".join(_NUMBER_WORDS)
-    + r")(?=\W|$)(?:[ -]*(?:(?:large|small|additional|approximately)\s+)?(%|[a-z]+))?",
+    + r")(?=\W|$)(?:\s+(hundred|thousand|million|billion|millones?|mil)\b)?"
+      r"(?:[ -]*(?:(?:large|small|additional|approximately|grandes|pequeñas)\s+)?"
+      r"(%|(?:(?:square|cubic|cuadrados|cúbicos)\s+)?[^\W\d_]+))?",
     re.I,
 )
 _NONUNITS = {"a", "an", "and", "at", "by", "for", "in", "is", "of", "on", "or", "the", "was",
-             "were", "with"}
+             "were", "with", "de", "en", "el", "la", "y"}
 _LENGTH_NOTICE = "Writer stopped at its length limit."
 
 
@@ -430,14 +436,15 @@ def _quantities(text: str) -> list[tuple[str, str]]:
 
     found = []
     for match in _QUANTITY.finditer(text.casefold()):
-        number, unit = match.groups()
+        number, multiplier, unit = match.groups()
         if unit in _NONUNITS:
             unit = None
-        if not unit and number in _NUMBER_WORDS:
+        if not unit and not multiplier and number in _NUMBER_WORDS:
             continue
         normalized = ("%" if unit in ("percent", "%") else
-                      (terms(unit) or [unit])[0] if unit else "")
-        found.append((_NUMBER_WORDS.get(number, number), normalized))
+                      " ".join(terms(unit) or [unit]) if unit else "")
+        value = " ".join(filter(None, (_NUMBER_WORDS.get(number, number), multiplier)))
+        found.append((value, normalized))
     return found
 
 

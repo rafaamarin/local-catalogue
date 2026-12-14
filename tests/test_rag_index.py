@@ -376,6 +376,38 @@ engine.index_catalog(data_dir=root / "corpus")
             self.assertEqual(engine.stored_chunk_count(), manifest["chunk_count"])
             self.assertIn(expected, engine.file_chunks(engine.rel_path(self.file))[0].chunk_text)
 
+    def test_concurrent_publishers_cannot_overwrite_newer_inputs(self):
+        first = index_catalog(data_dir=self.data)
+        earlier_read = threading.Event()
+        resume = threading.Event()
+        self.file.write_text("second version")
+        outcomes = {}
+        def embed(*args, **kwargs):
+            if threading.current_thread().name == "older-build":
+                earlier_read.set()
+                if not resume.wait(5):
+                    raise AssertionError("publisher did not reach barrier")
+            return [[.25] * EMBED_DIM]
+        def publish(key):
+            try:
+                outcomes[key] = index_catalog(data_dir=self.data)
+            except RuntimeError as exc:
+                outcomes[key] = str(exc)
+        with patch.object(engine, "embed_texts", side_effect=embed):
+            older = threading.Thread(target=publish, args=("older",), name="older-build")
+            newer = threading.Thread(target=publish, args=("newer",))
+            older.start()
+            self.assertTrue(earlier_read.wait(5))
+            self.file.write_text("newest version")
+            newer.start()
+            resume.set()
+            older.join(6)
+            newer.join(6)
+        self.assertIn("inputs changed", outcomes["older"])
+        self.assertNotEqual(outcomes["newer"]["snapshot_id"], first["snapshot_id"])
+        self.assertEqual(engine.read_manifest(), outcomes["newer"])
+        self.assertIn("newest version", engine.file_chunks(engine.rel_path(self.file))[0].chunk_text)
+
     def test_mirror_failure_after_commit_is_nonfatal(self):
         first = index_catalog(data_dir=self.data)
         self.file.write_text("new evidence")

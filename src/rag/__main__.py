@@ -328,7 +328,7 @@ def _interactive_chat(name: str | None, limits: Options, *, search_only: bool = 
 
         def thread():
             recall.refresh()
-            return thread_text(recall.turns)
+            return thread_text(_verified_prior(recall.turns, root))
 
         return run_chat(
             lines(),
@@ -421,12 +421,17 @@ def _verified_prior(turns, root: Path | None):
             prior.append(turn)
             continue
         hint = ""
+        verified = {}
         if turn.kind == "cited" and root:
             for ref in turn.refs:
                 if ref.chunk_id in turn.cited and (live := live_reference(ref, turn.snapshot_id, root)):
-                    hint = source_hint(live[1])
-                    break
-        kind = "legacy" if turn.kind == "cited" and not hint else turn.kind
+                    verified[ref.chunk_id] = live[1]
+        kind = turn.kind
+        if kind == "cited":
+            if turn.cited and verified.keys() == set(turn.cited):
+                hint = source_hint(verified[turn.cited[0]])
+            else:
+                kind = "legacy"
         prior.append(replace(turn, hint=hint, kind=kind))
     return prior
 
