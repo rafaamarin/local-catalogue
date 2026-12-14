@@ -15,6 +15,7 @@ import os
 import re
 import tempfile
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 
 import duckdb
@@ -32,6 +33,13 @@ _EMBED_EXAMPLE = "org/your-embedding-model"
 # Asymmetric retrieval. Documents get the document prefix; questions get the QA prefix.
 QUERY_PROMPT = "QuestionAnswering"
 DOCUMENT_PROMPT = "Document"
+EMBED_PREFIXES = {
+    QUERY_PROMPT: "task: question answering | query: ",
+    DOCUMENT_PROMPT: "title: none | text: ",
+}
+INDEX_SCHEMA = 1
+CHUNKER_VERSION = 1
+RENDER_VERSION = 1
 
 # Long PDF sections still use the 1,400-character window in chunks.split_page.
 # Dataset tables group by study_label instead of that row window.
@@ -111,7 +119,7 @@ _SPANISH_HINTS = {
     "registra",
 }
 
-_MODEL: tuple[object, object] | None = None
+_MODEL: tuple[str, tuple[object, object]] | None = None
 
 
 @dataclass
@@ -379,47 +387,94 @@ def embedding_model() -> str:
     return chosen
 
 
-def resolve_model_dir() -> str:
+def _digest(value: object) -> str:
+    canonical = json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return hashlib.sha256(canonical.encode()).hexdigest()
+
+
+def _file_hash(path: Path) -> str:
+    with path.open("rb") as file:
+        return hashlib.file_digest(file, "sha256").hexdigest()
+
+
+@lru_cache(maxsize=8)
+def _local_revision(files: tuple[tuple[Path, int, int, int], ...]) -> str:
+    return _digest([(path.name, _file_hash(path)) for path, *_ in files])
+
+
+@dataclass(frozen=True)
+class Embedder:
+    revision: str
+    path: Path
+
+    @property
+    def key(self) -> str:
+        return _digest([self.revision, EMBED_DIM, EMBED_PREFIXES,
+                        "text-fp32-mask-mean-l2-v1", _EMBED_MAX_TOKENS, _EMBED_CLIP_CHARS])
+
+
+def embedding_identity(*, revision: str | None = None, download: bool = False) -> Embedder:
     model = embedding_model()
-    slug = "models--" + model.replace("/", "--")
-    cache = Path.home() / ".cache/huggingface/hub" / slug / "snapshots"
-    if cache.is_dir():
-        snapshots = sorted(path for path in cache.iterdir() if path.is_dir())
-        if snapshots:
-            return str(snapshots[-1])
-    return model
+    path = Path(model).expanduser()
+    if path.is_dir():
+        # Only model/config/tokenizer artifacts influence the embedding identity.
+        files = sorted(file for file in path.iterdir()
+                       if file.is_file() and file.suffix in {".bin", ".json", ".model", ".safetensors",
+                                                            ".txt", ".tiktoken", ".vocab"})
+        fingerprints = []
+        for file in files:
+            stat = file.stat()
+            fingerprints.append((file, stat.st_ino, stat.st_size, stat.st_mtime_ns))
+        if not fingerprints:
+            raise RuntimeError("The local embedding directory has no model artifacts.")
+        return Embedder("local:" + _local_revision(tuple(fingerprints)), path)
+
+    from huggingface_hub import snapshot_download
+
+    commit = revision.removeprefix("hub:") if revision and revision.startswith("hub:") else None
+    try:
+        try:
+            snapshot = snapshot_download(model, revision=commit, local_files_only=True)
+        except (OSError, ValueError):
+            if not download:
+                raise
+            snapshot = snapshot_download(model, revision=commit)
+    except (OSError, ValueError):
+        raise RuntimeError("Embedding snapshot unavailable. Cache the configured model "
+                           "with Hub access, or rebuild with an available model.") from None
+    path = Path(snapshot)
+    if not re.fullmatch(r"[0-9a-f]{40}", path.name):
+        raise RuntimeError("Embedding model must resolve to an immutable Hub revision.")
+    return Embedder("hub:" + path.name, path)
 
 
-def get_model() -> tuple[object, object]:
+def get_model(identity: Embedder | None = None) -> tuple[object, object]:
+    identity = identity or embedding_identity()
     global _MODEL
-    if _MODEL is None:
+    if _MODEL is None or _MODEL[0] != identity.key:
         import torch
         from transformers import AutoConfig, AutoModel, AutoTokenizer
 
         os.environ["TOKENIZERS_PARALLELISM"] = "false"
-        path = resolve_model_dir()
-        local = Path(path).is_dir()
-        if local:
-            os.environ["HF_HUB_OFFLINE"] = "1"
-            os.environ["TRANSFORMERS_OFFLINE"] = "1"
+        path = str(identity.path)
         # Text tower only, float32, CPU. float16 returns NaNs. The
         # sentence-transformers loader also pulls the video processor.
         config = AutoConfig.from_pretrained(
             path,
             vision_config=None,
             audio_config=None,
-            local_files_only=local,
+            local_files_only=True,
         )
         model = AutoModel.from_pretrained(
             path,
             config=config,
             torch_dtype=torch.float32,
-            local_files_only=local,
+            local_files_only=True,
         )
         model.eval()
-        tokenizer = AutoTokenizer.from_pretrained(path, local_files_only=local)
-        _MODEL = (model, tokenizer)
-    return _MODEL
+        tokenizer = AutoTokenizer.from_pretrained(path, local_files_only=True)
+        _MODEL = (identity.key, (model, tokenizer))
+    return _MODEL[1]
 
 
 _EMBED_MAX_TOKENS = 8192
@@ -494,16 +549,14 @@ def _embed_prepared(model: object, tokenizer: object, raws: list[str], torch: ob
     return pooled.cpu().tolist()
 
 
-def embed_texts(texts: list[str], *, prompt_name: str) -> list[list[float]]:
+def embed_texts(texts: list[str], *, prompt_name: str,
+                identity: Embedder | None = None) -> list[list[float]]:
     import torch
 
     if not texts:
         return []
-    model, tokenizer = get_model()
-    prefix = {
-        QUERY_PROMPT: "task: question answering | query: ",
-        DOCUMENT_PROMPT: "title: none | text: ",
-    }[prompt_name]
+    model, tokenizer = get_model(identity)
+    prefix = EMBED_PREFIXES[prompt_name]
     groups = group_embed_indexes([len(text) for text in texts])
     rows: list[list[float] | None] = [None] * len(texts)
     done = 0
@@ -543,14 +596,15 @@ def _unpack_vector(payload: str) -> list[float] | None:
         return None
 
 
-def _read_query_cache(path: Path) -> dict[str, list[float]]:
+def _read_query_cache(path: Path, key: str | None = None) -> dict[str, list[float]]:
+    key = key or embedding_identity().key
     if not path.is_file():
         return {}
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         return {}
-    if not isinstance(payload, dict) or payload.get("model") != f"{embedding_model()}:{EMBED_DIM}":
+    if not isinstance(payload, dict) or payload.get("model") != key:
         return {}
     items = payload.get("items")
     if not isinstance(items, dict):
@@ -565,10 +619,10 @@ def _read_query_cache(path: Path) -> dict[str, list[float]]:
     return found
 
 
-def _write_query_cache(path: Path, items: dict[str, list[float]]) -> None:
+def _write_query_cache(path: Path, items: dict[str, list[float]], key: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     payload = {
-        "model": f"{embedding_model()}:{EMBED_DIM}",
+        "model": key,
         "items": {key: _pack_vector(value) for key, value in items.items()},
     }
     with tempfile.TemporaryDirectory(dir=path.parent) as tmp:
@@ -577,26 +631,28 @@ def _write_query_cache(path: Path, items: dict[str, list[float]]) -> None:
         temporary.replace(path)
 
 
-def cached_query_vector(question: str, path: Path | None = None) -> list[float]:
+def cached_query_vector(question: str, path: Path | None = None, *, identity: Embedder | None = None) -> list[float]:
     """Return the query vector. A repeat question skips the embedder."""
     path = path or _query_cache_path()
-    memory_key = (str(path), embedding_model(), question)
+    identity = identity or embedding_identity()
+    key = identity.key
+    memory_key = (str(path), key, question)
     cached = _QUERY_MEMORY.get(memory_key)
     if cached is not None:
         return cached
-    items = _read_query_cache(path)
+    items = _read_query_cache(path, key)
     found = items.get(question)
     if found is not None:
         _QUERY_MEMORY[memory_key] = found
         return found
-    vector = embed_texts([question], prompt_name=QUERY_PROMPT)[0]
+    vector = embed_texts([question], prompt_name=QUERY_PROMPT, identity=identity)[0]
     items.pop(question, None)
     items[question] = vector
     while len(items) > _QUERY_CACHE_LIMIT:
         dropped = next(iter(items))
         del items[dropped]
-        _QUERY_MEMORY.pop((str(path), embedding_model(), dropped), None)
-    _write_query_cache(path, items)
+        _QUERY_MEMORY.pop((str(path), key, dropped), None)
+    _write_query_cache(path, items, key)
     _QUERY_MEMORY[memory_key] = vector
     return vector
 
@@ -678,17 +734,41 @@ def stored_chunk_count() -> int:
         con.close()
 
 
-def require_current_index(manifest: dict) -> None:
-    name = manifest.get("model_name")
-    dim = manifest.get("embedding_dim")
+def _snapshot_id(manifest: dict) -> str:
+    return _digest({key: manifest[key] for key in (
+        "data_dir", "inputs", "embedding_key", "chunker_version", "render_version",
+    )})
+
+
+def require_current_index(manifest: dict) -> Embedder:
+    scope = manifest.get("data_dir")
+    command = f"Run: python -m src.rag index --data {scope or '<catalog-directory>'}"
+    name, dim = manifest.get("model_name"), manifest.get("embedding_dim")
     expected = embedding_model()
-    if name == expected and dim == EMBED_DIM:
-        return
-    raise RuntimeError(
-        f"Index was built with {name} ({dim} dimensions). "
-        f"This build expects {expected} ({EMBED_DIM} dimensions). "
-        "Run: python -m src.rag index"
-    )
+    if name != expected or dim != EMBED_DIM:
+        raise RuntimeError(f"Index was built with {name} ({dim} dimensions). {command}")
+    version = manifest.get("schema_version")
+    if version is None:
+        raise RuntimeError(f"Index is missing an embedding identity. {command}")
+    if version != INDEX_SCHEMA:
+        raise RuntimeError("Unsupported catalog schema. Use a compatible catalog version.")
+    if (manifest.get("chunker_version") != CHUNKER_VERSION or
+            manifest.get("render_version") != RENDER_VERSION):
+        raise RuntimeError(f"Index pipeline changed. {command}")
+    inputs = manifest.get("inputs")
+    revision = manifest.get("embedding_revision")
+    count = manifest.get("chunk_count")
+    if (not isinstance(scope, str) or not scope or not isinstance(inputs, dict)
+            or not isinstance(revision, str) or not isinstance(count, int) or count <= 0
+            or not isinstance(manifest.get("embedding_key"), str)
+            or not all(isinstance(path, str) and isinstance(digest, str) and
+                       re.fullmatch(r"[0-9a-f]{64}", digest) for path, digest in inputs.items())
+            or manifest.get("snapshot_id") != _snapshot_id(manifest)):
+        raise RuntimeError(f"Index metadata is inconsistent. {command}")
+    identity = embedding_identity(revision=revision)
+    if identity.revision != revision or identity.key != manifest["embedding_key"]:
+        raise RuntimeError(f"Index embedding identity changed. {command}")
+    return identity
 
 
 def input_fingerprints(data_dir: Path) -> dict[str, str]:
@@ -698,8 +778,7 @@ def input_fingerprints(data_dir: Path) -> dict[str, str]:
         paths.append(scope)
     hashes = {}
     for path in paths:
-        with path.open("rb") as file:
-            hashes[rel_path(path)] = hashlib.file_digest(file, "sha256").hexdigest()
+        hashes[rel_path(path)] = _file_hash(path)
     return hashes
 
 
@@ -728,16 +807,22 @@ def index_catalog(rebuild: bool = True, data_dir: Path | None = None) -> dict[st
     chunks, indexed, skipped, empty_pages = collect_chunks(data_dir)
     if not chunks:
         raise RuntimeError(f"no chunks produced from {data_dir}")
+    identity = embedding_identity(download=True)
     print(f"embedding {len(chunks)} chunks with {embedding_model()}")
     vectors = embed_texts(
         [chunk.chunk_text for chunk in chunks],
-        prompt_name=DOCUMENT_PROMPT,
+        prompt_name=DOCUMENT_PROMPT, identity=identity,
     )
     counts: dict[str, int] = {}
     for item in indexed:
         modality = str(item["modality"])
         counts[modality] = counts.get(modality, 0) + 1
     manifest: dict[str, object] = {
+        "schema_version": INDEX_SCHEMA,
+        "embedding_key": identity.key,
+        "embedding_revision": identity.revision,
+        "chunker_version": CHUNKER_VERSION,
+        "render_version": RENDER_VERSION,
         "model_name": embedding_model(),
         "embedding_dim": EMBED_DIM,
         "similarity": "array_cosine_similarity",
@@ -753,6 +838,7 @@ def index_catalog(rebuild: bool = True, data_dir: Path | None = None) -> dict[st
         "layout": "blocks",
         "page_images": True,
     }
+    manifest["snapshot_id"] = _snapshot_id(manifest)
     DB_PATH.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=DB_PATH.parent) as tmp:
         staged = Path(tmp) / DB_PATH.name
@@ -994,8 +1080,8 @@ def retrieve(question: str, k: int = 8) -> list[Hit]:
     k = max(1, k)
     depth = max(k, 40)
     with connect(read_only=True) as con:
-        require_current_index(read_manifest(con))
-        vector = cached_query_vector(question)
+        identity = require_current_index(read_manifest(con))
+        vector = cached_query_vector(question, identity=identity)
         dense = semantic_hits(con, vector, depth)
         lexical = _bm25_hits(con, question, vector, depth)
         # Retain exact identifiers, paths and addresses even when punctuation

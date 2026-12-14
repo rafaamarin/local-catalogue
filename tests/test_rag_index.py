@@ -33,6 +33,8 @@ class StaleIndexTest(unittest.TestCase):
         self._model = patch.dict(os.environ, {"RAG_EMBED_MODEL": "org/your-embedding-model"})
         self._model.start()
         self.addCleanup(self._model.stop)
+        self.identity = engine.Embedder("local:test", Path("."))
+        self.enterContext(patch.object(engine, "embedding_identity", return_value=self.identity))
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         root = Path(self.tmp.name)
@@ -74,19 +76,15 @@ class StaleIndexTest(unittest.TestCase):
             )
         finally:
             con.close()
-        self.manifest_path.write_text(
-            json.dumps(
-                {
-                    "model_name": model_name,
-                    "embedding_dim": dim,
-                    "chunk_count": 1,
-                    "inputs": {},
-                    "layout": "blocks",
-                    "page_images": True,
-                }
-            ),
-            encoding="utf-8",
-        )
+        manifest = {
+            "model_name": model_name, "embedding_dim": dim, "chunk_count": 1,
+            "data_dir": "data", "inputs": {}, "layout": "blocks", "page_images": True,
+            "schema_version": 1, "embedding_revision": self.identity.revision,
+            "embedding_key": self.identity.key, "chunker_version": 1, "render_version": 1,
+        }
+        manifest["snapshot_id"] = engine._snapshot_id(manifest)
+        with duckdb.connect(str(self.db_path)) as con:
+            con.execute("CREATE TABLE catalog_metadata AS SELECT ? AS payload", [json.dumps(manifest)])
 
     def test_fast_path_keeps_an_index_from_this_model(self) -> None:
         self._write_index(embedding_model(), EMBED_DIM)
@@ -131,6 +129,9 @@ class EmbedGroupTest(unittest.TestCase):
         self._model.start()
         self.addCleanup(self._model.stop)
 
+        self.enterContext(patch.object(engine, "embedding_identity",
+                                       return_value=engine.Embedder("local:test", Path("."))))
+
     def test_a_long_row_does_not_share_a_batch_with_short_rows(self) -> None:
         lengths = [100, 200, 50_000, 180, 90_000]
         groups = group_embed_indexes(lengths)
@@ -151,7 +152,7 @@ class EmbedGroupTest(unittest.TestCase):
         path = Path(directory.name) / "query_cache.json"
         calls: list[str] = []
 
-        def fake(texts: list[str], *, prompt_name: str) -> list[list[float]]:
+        def fake(texts: list[str], *, prompt_name: str, identity=None) -> list[list[float]]:
             calls.append(texts[0])
             return [[0.25] * EMBED_DIM]
 
@@ -170,7 +171,6 @@ class ReliabilityTest(unittest.TestCase):
     def test_eviction_keeps_newest_vectors_in_memory_and_on_disk(self):
         with (
             tempfile.TemporaryDirectory() as tmp,
-            patch.dict(os.environ, RAG_EMBED_MODEL="fake"),
             patch.object(engine, "_QUERY_CACHE_LIMIT", 2),
             patch.object(engine, "_QUERY_MEMORY", {}),
             patch.object(engine, "embed_texts", return_value=[[0.25] * EMBED_DIM]) as embed,
@@ -194,9 +194,38 @@ class ReliabilityTest(unittest.TestCase):
         self.file.write_text("one")
         self.enterContext(patch.multiple(engine, DB_PATH=self.root / "db.duckdb",
                                          MANIFEST_PATH=self.root / "manifest.json"))
-        self.enterContext(patch.dict(os.environ, RAG_EMBED_MODEL="fake"))
+        model = self.root / "model"
+        model.mkdir()
+        self.weights = model / "model.safetensors"
+        self.weights.write_text("fake model")
+        self.enterContext(patch.dict(os.environ, RAG_EMBED_MODEL=str(model)))
         self.embed = self.enterContext(patch.object(engine, "embed_texts",
                                                    return_value=[[0.25] * EMBED_DIM]))
+
+    def test_same_model_name_different_revision_cannot_mix_vectors(self):
+        prior = index_catalog(data_dir=self.data)
+        self.weights.write_text("changed model bytes")
+        with self.assertRaisesRegex(RuntimeError, "embedding identity"):
+            retrieve("one")
+        self.assertEqual(engine.read_manifest(), prior)
+
+    def test_prefix_or_chunker_change_invalidates_reuse(self):
+        first = index_catalog(data_dir=self.data)
+        with patch.object(engine, "CHUNKER_VERSION", 2):
+            with self.assertRaisesRegex(RuntimeError, "pipeline"):
+                index_catalog(rebuild=False)
+            rebuilt = index_catalog(data_dir=self.data)
+        self.assertNotEqual(first["snapshot_id"], rebuilt["snapshot_id"])
+        self.assertEqual(first["embedding_key"], rebuilt["embedding_key"])
+        with patch.dict(engine.EMBED_PREFIXES, {engine.QUERY_PROMPT: "different"}):
+            with self.assertRaisesRegex(RuntimeError, "embedding identity"):
+                engine.require_current_index(first)
+
+    def test_same_bytes_same_snapshot_after_reopen(self):
+        first = index_catalog(data_dir=self.data)
+        engine._close_snapshot()
+        second = index_catalog(data_dir=self.data)
+        self.assertEqual(first["snapshot_id"], second["snapshot_id"])
 
     @unittest.skipIf(os.name == "nt", "Windows readers release the file after every read")
     def test_reuse_stops_at_external_snapshot_replacement(self):
