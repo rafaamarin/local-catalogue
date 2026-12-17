@@ -22,9 +22,12 @@ def embed_texts(texts: list[str]) -> list[list[float]]:
         try:
             return _embed_locked(texts)
         finally:
-            import mlx.core as mx
-
-            mx.clear_cache()
+            try:
+                import mlx.core as mx
+            except ImportError:
+                pass
+            else:
+                mx.clear_cache()
 
 
 def generate_stream(messages: list[dict[str, str]]) -> Iterator[str]:
@@ -33,9 +36,12 @@ def generate_stream(messages: list[dict[str, str]]) -> Iterator[str]:
         try:
             yield from _generate_locked(messages)
         finally:
-            import mlx.core as mx
-
-            mx.clear_cache()
+            try:
+                import mlx.core as mx
+            except ImportError:
+                pass
+            else:
+                mx.clear_cache()
 
 
 def complete_turn(system: str, user: str) -> str:
