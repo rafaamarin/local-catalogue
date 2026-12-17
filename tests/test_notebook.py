@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import builtins
 import os
 import tempfile
 import threading
@@ -353,6 +354,31 @@ class MetalPathTest(unittest.TestCase):
             self.assertEqual(len(calls), 1)
             stored = conn.execute("SELECT content, page_num FROM chunks").fetchall()
             self.assertTrue(stored)
+            self.assertIn("Clearance", stored[0][0])
+            conn.close()
+
+    def test_bulk_ingest_keeps_the_rows_when_mlx_does_not_load(self) -> None:
+        real_import = builtins.__import__
+
+        def blocked(name: str, *args: object, **kwargs: object) -> object:
+            if name == "mlx.core" or name.startswith("mlx."):
+                raise ImportError("libmlx.so")
+            return real_import(name, *args, **kwargs)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            source = folder / "note.md"
+            source.write_text("# Methods\n\nClearance was recorded.\n", encoding="utf-8")
+            conn = connect(folder / "notebook.db")
+            create_schema(conn)
+
+            def embed(texts: list[str]) -> list[list[float]]:
+                return [_unit(1.0) for _text in texts]
+
+            with patch("builtins.__import__", side_effect=blocked):
+                ids = ingest_documents(conn, [source], embed)
+            self.assertEqual(len(ids), 1)
+            stored = conn.execute("SELECT content FROM chunks").fetchall()
             self.assertIn("Clearance", stored[0][0])
             conn.close()
 

@@ -8,6 +8,9 @@ __pycache__/
 
 # Local study data and databases
 data/
+
+# Retrieval reports written by `python -m src.rag eval`
+eval/results/
 db/*.sqlite
 db/*.sqlite-shm
 db/*.sqlite-wal

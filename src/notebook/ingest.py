@@ -72,9 +72,12 @@ def ingest_documents(
             )
         return ids
     finally:
-        import mlx.core as mx
-
-        mx.clear_cache()
+        try:
+            import mlx.core as mx
+        except ImportError:
+            pass
+        else:
+            mx.clear_cache()
 
 
 def ingest_url(
@@ -96,6 +99,9 @@ def ingest_url(
             embed=embed,
         )
     finally:
-        import mlx.core as mx
-
-        mx.clear_cache()
+        try:
+            import mlx.core as mx
+        except ImportError:
+            pass
+        else:
+            mx.clear_cache()

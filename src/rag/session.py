@@ -22,6 +22,13 @@ if TYPE_CHECKING:
     from src.rag.engine import Hit
 
 
+SESSION_DB = Path("rag_index/sessions.sqlite3")
+
+
+def session_db(root: Path) -> Path:
+    return Path(root) / SESSION_DB
+
+
 _FORMAT_SUFFIX = re.compile(
     r"(?<=[?!.])\s+(?:"
     r"cite (?:it|(?:the |your )?(?:passages?|sources?)|(?:using )?passage numbers)"

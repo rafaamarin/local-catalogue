@@ -6,6 +6,7 @@ import threading
 from collections.abc import Iterator
 from typing import Any
 
+from src.notebook.guard import refuse_if_writer_up
 from src.notebook.models import EMBEDDING_DISTRIBUTION, embedding_model, embedding_width, language_model
 
 # Metal is not thread-safe. Embed and generate share this lock.
@@ -21,9 +22,12 @@ def embed_texts(texts: list[str]) -> list[list[float]]:
         try:
             return _embed_locked(texts)
         finally:
-            import mlx.core as mx
-
-            mx.clear_cache()
+            try:
+                import mlx.core as mx
+            except ImportError:
+                pass
+            else:
+                mx.clear_cache()
 
 
 def generate_stream(messages: list[dict[str, str]]) -> Iterator[str]:
@@ -32,9 +36,12 @@ def generate_stream(messages: list[dict[str, str]]) -> Iterator[str]:
         try:
             yield from _generate_locked(messages)
         finally:
-            import mlx.core as mx
-
-            mx.clear_cache()
+            try:
+                import mlx.core as mx
+            except ImportError:
+                pass
+            else:
+                mx.clear_cache()
 
 
 def complete_turn(system: str, user: str) -> str:
@@ -48,6 +55,7 @@ def complete_turn(system: str, user: str) -> str:
 def _embed_locked(texts: list[str]) -> list[list[float]]:
     if not texts:
         return []
+    refuse_if_writer_up()
     import mlx.core as mx
     from mlx_embeddings import generate
     from mlx_embeddings import load as load_embedder
@@ -79,6 +87,7 @@ def _embedder(load_embedder: Any) -> tuple[Any, Any]:
 
 
 def _generate_locked(messages: list[dict[str, str]]) -> Iterator[str]:
+    refuse_if_writer_up()
     import mlx_lm
 
     model, tokenizer = _language_model(mlx_lm.load)

@@ -6,6 +6,7 @@ import argparse
 from pathlib import Path
 
 from src.notebook.app import run
+from src.notebook.guard import WriterAlreadyRunning, refuse_if_writer_up
 from src.notebook.schema import connect, create_schema
 
 
@@ -19,6 +20,10 @@ def main() -> None:
         help="SQLite notebook file",
     )
     args = parser.parse_args()
+    try:
+        refuse_if_writer_up()
+    except WriterAlreadyRunning as exc:
+        raise SystemExit(str(exc)) from None
     path = args.db
     fresh = not path.exists()
     if fresh:
