@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import csv
 import hashlib
+import json
 import os
 import subprocess
 import sys
@@ -127,6 +128,21 @@ class AgentContractTest(unittest.TestCase):
         for relative, digest in PUBLISHED_EVAL.items():
             data = (ROOT / relative).read_bytes()
             self.assertEqual(hashlib.sha256(data).hexdigest(), digest, relative)
+
+    def test_unpublished_eval_files_have_no_heldout_rows(self) -> None:
+        for path in sorted((ROOT / "eval").glob("*.jsonl")):
+            relative = path.relative_to(ROOT).as_posix()
+            if relative in PUBLISHED_EVAL:
+                continue
+            for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+                if not line.strip():
+                    continue
+                row = json.loads(line)
+                splits = [row.get("split")]
+                turns = row.get("turns")
+                if isinstance(turns, list):
+                    splits.extend(turn.get("split") for turn in turns if isinstance(turn, dict))
+                self.assertNotIn("heldout", splits, f"{relative}:{number}")
 
     def test_findings_csv_header_is_the_typed_columns(self) -> None:
         header = (ROOT / "tests/fixtures/findings.csv").read_text(encoding="utf-8").splitlines()

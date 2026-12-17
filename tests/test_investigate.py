@@ -1,8 +1,7 @@
 """Filter a findings table and render a deterministic note. No index and no model.
 
-The rows live in tests/fixtures/findings.csv. Replace that file, or point a
-test at another CSV with the same header, to try your own table. See
-tests/README.md. These tests do not open data/.
+The rows live in tests/fixtures/findings.csv. The header is
+FINDINGS_CSV_COLUMNS. These tests do not open data/.
 """
 
 from __future__ import annotations

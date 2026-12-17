@@ -1,5 +1,6 @@
 # Fictional rows for the findings filter. Replace this file, or point a test at
-# another CSV with this header, to try your own table. See tests/README.md.
+# another CSV with this header, to try your own table. The header is
+# FINDINGS_CSV_COLUMNS in src/rag/investigate.py.
 # A row is rejected when exact_quote does not contain reported_value.
 # Do not commit data/, notes/, notebooks/, or docs/.
 record_id,study_label,outcome,group,timepoint,statistic,reported_value,unit_text,definition_used,page_or_table,exact_quote,notes

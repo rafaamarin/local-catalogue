@@ -44,7 +44,7 @@ Traces list the ranked hits with path, page, and cosine score so you can open th
 
 `ask` quotes retrieved text and does not call the writer. `draft` and `chat` normally send one completion request per supported question. You start the server. `python -m src.rag serve` does not start one.
 
-When `RAG_LLM_MODEL` is unset, the client reads `GET /v1/models`. One id marked loaded wins. If none are marked loaded and the list has one id, that id is sent. An empty list tells you to set `RAG_LLM_MODEL`. Otherwise the client raises and does not POST. Each writer request is one system message, one user message, a configurable output limit of 1,500 tokens by default (`max_tokens`), and `chat_template_kwargs.enable_thinking` false to disable thinking on compatible templates. See the [verified server and template contract](docs-review/GENERATOR.md).
+When `RAG_LLM_MODEL` is unset, the client reads `GET /v1/models`. One id marked loaded wins. If none are marked loaded and the list has one id, that id is sent. An empty list tells you to set `RAG_LLM_MODEL`. Otherwise the client raises and does not POST. Each writer request is one system message, one user message, a configurable output limit of 1,500 tokens by default (`max_tokens`), and `chat_template_kwargs.enable_thinking` false to disable thinking on compatible templates.
 
 ## Start from the terminal
 
@@ -90,7 +90,7 @@ In cmd, `set RAG_EMBED_MODEL=google/embeddinggemma-2`.
 
 ## macOS on Apple Silicon
 
-With uv, the NASA PDFs and no running writer or notebook, run `bash scripts/mac_smoke.sh` for an isolated install, rebuild and timed smoke including an image. See the [smoke procedure and CPU transcript](docs-review/SMOKE.md). The manual setup below keeps the server available for interactive use.
+With uv, the NASA PDFs and no running writer or notebook, run `bash scripts/mac_smoke.sh` for an isolated install, rebuild and timed smoke including an image. The manual setup below keeps the server available for interactive use.
 
 Run `uv sync` for the catalog. Start the multimodal writer in a separate environment to keep its MLX dependencies isolated. The first launch downloads the checkpoint. Use one server at a time.
 
@@ -180,11 +180,11 @@ export RAG_EMBED_MODEL=google/embeddinggemma-2
 .venv/bin/python -m src.rag eval --set eval/nasa_hard_v1.jsonl --split dev --k 5
 ```
 
-The defaults are the NASA set, `dev` and a cutoff of five. Use `--label` to name the report in `eval/results/`. The CLI always reports hit@1, hit@3 and hit@5. It also reports hit rate, mean reciprocal rank, mean page recall and the share of questions with all gold pages retrieved at the requested cutoff. Use `--split heldout` or `--split all` only for frozen comparisons. See [the baseline and dataset contract](eval/RESULTS.md) and [the architecture review](docs-review/DIAGNOSIS.md).
+The defaults are the NASA set, `dev` and a cutoff of five. Use `--label` to name the report in `eval/results/`. The CLI always reports hit@1, hit@3 and hit@5. It also reports hit rate, mean reciprocal rank, mean page recall and the share of questions with all gold pages retrieved at the requested cutoff. Use `--split heldout` or `--split all` only for frozen comparisons. Published question files are pinned by hash in `tests/test_agent_contract.py`.
 
 ### Abstention and follow-ups
 
-Retrieval always returns its ranked passages when available. Only an empty ranking abstains. Weak similarity or a missing attribute in a direct question can trigger a **Low confidence** warning. Paraphrases made hard rejection unreliable in the [NASA comparison](eval/RESULTS.md#frozen-comparison). The writer still needs supporting text and valid citations. You can inspect the nearest passages even when it cannot produce a supported answer.
+Retrieval always returns its ranked passages when available. Only an empty ranking abstains. Weak similarity or a missing attribute in a direct question can trigger a **Low confidence** warning. Paraphrases made hard rejection unreliable. The writer still needs supporting text and valid citations. You can inspect the nearest passages even when it cannot produce a supported answer.
 
 For new sets, use JSON Lines with `id`, `question`, `doc`, `gold_pages`, `answer`, `type`, `split` and optional `needs_image` (boolean) and `overlap` (descriptive metadata). Set `doc` to null, `gold_pages` to an empty array and `type` to `unanswerable` together. Its answer can be null. For answerable questions, `ranking_only` scores the raw hits. The top-level end-to-end scores count wrong abstentions as misses. Reports retain original chunk IDs and gold page ranks alongside each decision. Abstention precision, recall, F1 and false-abstain rate are reported separately. A dash or JSON null means the denominator is empty. The reference, document, metadata and pages never enter retrieval.
 
