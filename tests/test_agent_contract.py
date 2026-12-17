@@ -34,7 +34,7 @@ _BUDGET_FIELDS = {
     "`--images`": "images",
 }
 
-_GITIGNORE = ("rag_index/", "data/", "docs/", "notes/", "notebooks/")
+_GITIGNORE = ("rag_index/", "data/", "docs/", "notes/", "notebooks/", "eval/results/")
 
 
 def _run_help(*args: str) -> str:

@@ -2,11 +2,166 @@
 
 ![local-catalogue banner](assets/banner.jpg)
 
-A local catalog you ask from the terminal. Your files stay on your machine. Search finds the passages that match a question. A local writer answers with citations.
-
-Bring your documents and run a local writer. The recommended embedding model is `google/embeddinggemma-2`. The Mac writer defaults to `mlx-community/gemma-4-12B-it-4bit` via `mlx-vlm`.
+This is a private catalog for the PDFs and text files on your computer. It searches those files and can answer a question with the passages it found. Your files stay on this machine. Search does not send them anywhere. A written answer goes only to a model program you start yourself, and the setup below keeps that program on this computer too. The first run downloads an embedding model so search can run offline afterward.
 
 Licensed under the MIT License. See [LICENSE](LICENSE).
+
+## Install and run
+
+### What you need
+
+A Mac, Windows, or Linux computer, and a terminal:
+
+- **Mac:** press Command-Space, type `Terminal`, press Return.
+- **Windows:** open the Start menu, type `PowerShell`, press Enter.
+- **Linux:** open the Terminal app from the application menu.
+
+You do not install Python yourself. `uv` downloads Python 3.12. Search works on every platform after the steps below. Written answers need one extra local program: the Apple Silicon writer on a Mac with an M-series chip, or any OpenAI-compatible local server (Ollama or llama.cpp) on Linux, Windows, and other Macs.
+
+### 1. Install uv
+
+Mac or Linux, paste this and press Return:
+
+```bash
+curl -LsSf https://astral.sh/uv/install.sh | sh
+```
+
+Windows PowerShell:
+
+```powershell
+powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
+```
+
+Close the terminal and open it again so `uv` is found. Check with `uv --version`.
+
+### 2. Get the repository
+
+If `git` is already installed:
+
+```bash
+git clone https://github.com/rafaamarin/local-catalogue.git
+cd local-catalogue
+```
+
+If `git` is missing, open the repository page, choose **Code**, then **Download ZIP**. Unzip it, then in the terminal run `cd` followed by the path of the unzipped folder (the one that contains `README.md`).
+
+### 3. Install the catalog
+
+From that folder:
+
+```bash
+uv sync
+```
+
+This creates `.venv` and installs the catalog libraries. The first time it also downloads Python 3.12.
+
+### 4. Search the sample, with no answer model
+
+The repository already contains two short notes in `data-example/`. One of them says the example figure is 17 percent.
+
+Mac or Linux:
+
+```bash
+export RAG_EMBED_MODEL=google/embeddinggemma-2
+uv run python -m src.rag index --data data-example
+uv run python -m src.rag ask "What figure is in the sample note?"
+```
+
+Windows PowerShell (the same folder):
+
+```powershell
+$env:RAG_EMBED_MODEL = "google/embeddinggemma-2"
+uv run python -m src.rag index --data data-example
+uv run python -m src.rag ask "What figure is in the sample note?"
+```
+
+In cmd.exe the environment line is `set RAG_EMBED_MODEL=google/embeddinggemma-2`.
+
+`ask` prints the matching passage. It does not call a writer. The first `index` downloads `google/embeddinggemma-2` into `~/.cache/huggingface`. That download needs a network connection once. Later indexes and questions reuse the cache.
+
+To keep searching in a loop:
+
+```bash
+uv run python -m src.rag chat --search-only
+```
+
+Type a question and press Return. Type `/quit` or press Ctrl+C to leave. This mode does not save a named conversation.
+
+On Mac or Linux, `./local-catalogue` is a shortcut for `uv run python -m src.rag start`. With no catalog yet, `start` indexes `data-example/` and, when no writer is running, opens the same search-only chat. On Windows use the `uv run` commands above.
+
+Set `RAG_EMBED_MODEL` again in every new terminal before `index`, `ask`, `chat`, `draft`, or `eval`. `start` fills that variable in for its own process when it is unset, using the model already stored in the catalog, or `google/embeddinggemma-2` on a first run.
+
+### 5. Search your own files
+
+Create a folder and put PDFs, text, Markdown, CSV, TSV, Parquet, Excel, or JSON files in it. `data/` is the usual place and is not stored in git. The screenshot walkthrough uses `data/raw/`.
+
+```bash
+mkdir -p data/raw
+```
+
+Copy your files into `data/raw/`, then rebuild. Indexing replaces the current catalog, so point `--data` at the folder you want from now on.
+
+```bash
+export RAG_EMBED_MODEL=google/embeddinggemma-2
+uv run python -m src.rag index --data data/raw
+uv run python -m src.rag ask "What does the document say about the topic you care about?"
+uv run python -m src.rag chat --search-only
+```
+
+`index` with no `--data` indexes the whole `data/` folder. After you add, remove, or edit files, run `index` again with the same `--data` path.
+
+### 6. Optional: written answers from a local model
+
+`draft` and `chat` (without `--search-only`) send the retrieved passages to a program that is already running. `uv run python -m src.rag serve` does not start that program. If the writer is not running, chat tells you it is unreachable and search still works.
+
+#### Mac with Apple Silicon
+
+Use a separate environment so the writer’s libraries stay off the catalog. In one terminal, from the repository root:
+
+```bash
+source scripts/mac_writer.env
+uv venv --python 3.12 .venv/mlx
+uv pip install --python .venv/mlx/bin/python "$MLX_PACKAGE"
+.venv/mlx/bin/python -m mlx_vlm.server --host 127.0.0.1 --port 8080 --model "$RAG_LLM_MODEL"
+```
+
+[scripts/mac_writer.env](scripts/mac_writer.env) pins `mlx-vlm==0.8.4` and `mlx-community/gemma-4-12B-it-4bit`, and keeps any values you already exported. The first launch downloads the model. Leave this terminal open.
+
+In a second terminal:
+
+```bash
+source scripts/mac_writer.env
+export RAG_EMBED_MODEL=google/embeddinggemma-2
+uv run python -m src.rag draft "What figure is in the sample note?"
+uv run python -m src.rag chat
+```
+
+Wait until the server shows the model as loaded before the second terminal. With the NASA PDFs in `data/raw/` and no writer or notebook already running, `bash scripts/mac_smoke.sh` does an isolated install, rebuild, and timed smoke, including an image.
+
+The separate in-process notebook is `uv sync --extra notebook`, then `NOTEBOOK_LLM_MODEL` and `NOTEBOOK_EMBED_MODEL`. Stop the writer before starting the notebook.
+
+#### Linux, Windows, and other CPU writers
+
+Start an OpenAI-compatible server you already have, such as Ollama with a model installed on this computer. If that server lists one model, the catalog can read the id. If it lists more than one, set `RAG_LLM_MODEL` to the exact tag from `curl -fsS http://127.0.0.1:11434/v1/models`.
+
+```bash
+export RAG_EMBED_MODEL=google/embeddinggemma-2
+export RAG_LLM_URL=http://127.0.0.1:11434/v1/chat/completions
+uv run python -m src.rag draft "What figure is in the sample note?"
+uv run python -m src.rag chat
+```
+
+A llama.cpp server that is already listening on port 8080 matches the default writer URL, so you can skip `RAG_LLM_URL`. For a small model, `export RAG_PROFILE=cpu` selects the smaller budgets in the table below. Leave it unset to keep the generic budgets.
+
+### If something goes wrong
+
+- **The first index sits on a download.** It is fetching `google/embeddinggemma-2`. When it finishes, the terminal prints `chunk_count=` and a number. If the model page asks you to accept a license, accept it on Hugging Face and run `hf auth login`, then index again.
+- **`Set RAG_EMBED_MODEL`.** The terminal you are using does not have the variable. Repeat the `export` or `$env:` line from step 4, then rerun the command.
+- **`No index yet`.** `ask` and `chat` read an existing catalog. Run `index` first. `start` builds the sample catalog when none exists.
+- **`Use the project environment`.** Run the command with `uv run python -m src.rag ...` from the repository folder.
+- **`no chunks produced`.** The folder you passed to `--data` has no supported files.
+- **The writer is unreachable.** Search still works: use `ask` or `chat --search-only`. Start the local model server, then run `draft` or `chat`.
+- **Leave and come back.** In chat, `/quit` or Ctrl+C leaves. Search-only chat does not keep a name. A writer chat prints `New session` and a 12-character id. Resume it with `uv run python -m src.rag chat --session THAT_ID`. Inside a writer chat, `/sessions` lists names and `/resume NAME` switches. A name uses letters, numbers, dots, underscores, or dashes.
 
 ## Screens
 
@@ -34,6 +189,8 @@ Traces list the ranked hits with path, page, and cosine score so you can open th
 
 ![traces ranked hits](assets/traces-ranked-hits.jpg)
 
+The screenshots use a larger local NASA set under `data/raw/` that is not in git: `hst_overview_fact_sheet.pdf`, `hubblefocusgalaxies.pdf`, and `earth_at_night_508.pdf`.
+
 ## Contract
 
 | Knob | Meaning |
@@ -45,86 +202,6 @@ Traces list the ranked hits with path, page, and cosine score so you can open th
 `ask` quotes retrieved text and does not call the writer. `draft` and `chat` normally send one completion request per supported question. You start the server. `python -m src.rag serve` does not start one.
 
 When `RAG_LLM_MODEL` is unset, the client reads `GET /v1/models`. One id marked loaded wins. If none are marked loaded and the list has one id, that id is sent. An empty list tells you to set `RAG_LLM_MODEL`. Otherwise the client raises and does not POST. Each writer request is one system message, one user message, a configurable output limit of 1,500 tokens by default (`max_tokens`), and `chat_template_kwargs.enable_thinking` false to disable thinking on compatible templates.
-
-## Start from the terminal
-
-Run `uv run python -m src.rag start` or `./local-catalogue`. On first use it indexes
-`data-example/` with `google/embeddinggemma-2`. Use `--data PATH` to choose the first
-catalog's scope and `RAG_EMBED_MODEL` to choose its model. Later launches reuse the
-saved catalog. A changed corpus gets a rebuild message. If the writer is unreachable
-or has no selected model, the same session opens in search-only mode. Run
-`chat --search-only` directly for repeated retrieval, or use `/ask QUESTION` in chat.
-
-## Prerequisites
-
-Python 3.12 and [uv](https://docs.astral.sh/uv/). `RAG_EMBED_MODEL` is required for the standalone `index`, `eval`, `ask`, `draft`, and `chat` commands.
-
-The first `index` downloads the embedding model into `~/.cache/huggingface`. You need network once, Hub access for that id (account, license accept, and `hf auth login` when the repo is gated), and disk for the cache.
-
-`ask` needs only the embed model and an index. `draft` and `chat` also need a running OpenAI-compatible writer. Choose the platform instructions below.
-
-The indexer reads PDF, CSV, TSV, Parquet, Excel, Markdown, text, and JSON. `data/` and `rag_index/` are gitignored. A fresh clone has no index until you run `index`.
-
-`data-example/` is the committed starter corpus. Index it first. The Screens demo uses a larger local NASA set under `data/raw/` that is not in git: `hst_overview_fact_sheet.pdf`, `hubblefocusgalaxies.pdf`, and `earth_at_night_508.pdf`. Drop those into `data/raw/` yourself when you want the same PDF walkthrough.
-
-```bash
-git clone https://github.com/rafaamarin/local-catalogue.git
-cd local-catalogue
-```
-
-## Windows
-
-`uv sync` installs the catalog. Use a CPU writer such as Ollama or llama.cpp with a model already installed. `./local-catalogue` is a bash script; use `python -m src.rag`.
-
-```powershell
-uv sync
-$env:RAG_EMBED_MODEL = "google/embeddinggemma-2"
-.venv\Scripts\python -m src.rag index --data data-example
-.venv\Scripts\python -m src.rag ask "What figure is in the sample note?"
-$env:RAG_LLM_URL = "http://127.0.0.1:11434/v1/chat/completions"
-# With more than one model, set RAG_LLM_MODEL to the exact local tag.
-.venv\Scripts\python -m src.rag draft "What figure is in the sample note?"
-```
-
-In cmd, `set RAG_EMBED_MODEL=google/embeddinggemma-2`.
-
-## macOS on Apple Silicon
-
-With uv, the NASA PDFs and no running writer or notebook, run `bash scripts/mac_smoke.sh` for an isolated install, rebuild and timed smoke including an image. The manual setup below keeps the server available for interactive use.
-
-Run `uv sync` for the catalog. Start the multimodal writer in a separate environment to keep its MLX dependencies isolated. The first launch downloads the checkpoint. Use one server at a time.
-
-```bash
-source scripts/mac_writer.env
-uv venv --python 3.12 .venv/mlx
-uv pip install --python .venv/mlx/bin/python "$MLX_PACKAGE"
-.venv/mlx/bin/python -m mlx_vlm.server --host 127.0.0.1 --port 8080 --model "$RAG_LLM_MODEL"
-```
-
-In a second terminal, wait for the model's loaded flag on `/v1/models`, then run the catalog.
-
-```bash
-source scripts/mac_writer.env
-export RAG_EMBED_MODEL=google/embeddinggemma-2
-.venv/bin/python -m src.rag index --data data-example
-.venv/bin/python -m src.rag draft "What figure is in the sample note?"
-.venv/bin/python -m src.rag chat
-```
-
-The [Mac profile](scripts/mac_writer.env) pins `mlx-vlm==0.8.4` and honors existing overrides. If you change the server port, update `RAG_LLM_URL` too. The separate in-process notebook uses `uv sync --extra notebook`, `NOTEBOOK_LLM_MODEL` and `NOTEBOOK_EMBED_MODEL`. Stop the writer before using the notebook.
-
-## Linux and CPU writers
-
-Start an OpenAI-compatible CPU server with your own model, for example Ollama with an installed tag. The example assumes a single advertised model. If the server lists multiple models, export `RAG_LLM_MODEL` with the exact tag from `curl -fsS http://127.0.0.1:11434/v1/models`. A local llama.cpp server can use the default URL if listening on port 8080.
-
-```bash
-uv sync
-export RAG_EMBED_MODEL=google/embeddinggemma-2
-.venv/bin/python -m src.rag index --data data-example
-.venv/bin/python -m src.rag ask "What figure is in the sample note?"
-export RAG_LLM_URL=http://127.0.0.1:11434/v1/chat/completions
-.venv/bin/python -m src.rag draft "What figure is in the sample note?"
-```
 
 ## How a question is answered
 
@@ -141,7 +218,7 @@ Rebuild the index when files or the embedding model change. Each rebuild validat
 Individual CLI flags take precedence over individual environment variables, then
 `--profile` or `RAG_PROFILE`, then the generic defaults. Set the context limit to match the running writer.
 Use `RAG_PROFILE=cpu` for a small local writer. The sourced Mac profile selects `mac` by default.
-Both profiles keep images opt-in, and evaluation keeps its own retrieval cutoff. Check `.venv/bin/python -m src.rag chat --help` for the effective interface.
+Both profiles keep images opt-in, and evaluation keeps its own retrieval cutoff. Check `uv run python -m src.rag chat --help` for the effective interface.
 
 | Flag | Environment | Generic / Mac | CPU | Applies to |
 | --- | --- | ---: | ---: | --- |
@@ -162,12 +239,11 @@ For a trusted multimodal writer, try `python -m src.rag draft --images 1 "What d
 
 ## Local sessions
 
-Run `python -m src.rag chat --session research` to start or resume a named conversation. Without a name, chat prints a new ID. Use `/open N` to print the supplied passage and open the file with your desktop handler. Use `/sessions` to list IDs and counts, `/new [NAME]` to start another, `/resume NAME` to switch, `/last` to revisit the latest reply and its sources, and `/history [before-id]` to page through the full transcript. `/thread` shows the current prompt window.
+Run `python -m src.rag chat --session research` to start or resume a named conversation. Without a name, a writer chat prints `New session` and a 12-character id. Use `/open N` to print the supplied passage and open the file with your desktop handler. Use `/sessions` to list IDs and counts, `/new [NAME]` to start another, `/resume NAME` to switch, `/last` to revisit the latest reply and its sources, and `/history [before-id]` to page through the full transcript. `/thread` shows the current prompt window.
 
 Full questions, responses, accepted citation IDs and the exact supplied passages persist as local plaintext in `rag_index/sessions.sqlite3`. Keep that directory private. A separate 12,000-character window selects recent turns for the writer. Set `RAG_HISTORY_CHARS` or `--history-chars` to adjust it. Zero excludes history from the prompt and resolution, while keeping the transcript on disk. Follow-ups search for the new attribute using the latest useful topic. Earlier answers cannot supply numeric evidence. After a reindex, `/open` keeps the saved passage visible and removes its live link if the file or anchor cannot be verified. Use `chat --backup-to PATH` and `chat --restore-from PATH` for offline backups. Close other chats before restoring.
 
 `check` indexes `data-example/` in a temporary directory. `investigate` and `read` filter a findings table under `data/processed/`. That table is not in the clone.
-
 
 ## Evaluate retrieval
 
@@ -175,12 +251,12 @@ With the NASA files above in `data/raw/`, run from the repository root. Indexing
 
 ```bash
 export RAG_EMBED_MODEL=google/embeddinggemma-2
-.venv/bin/python -m src.rag index --data data/raw
-.venv/bin/python -m src.rag eval --set eval/nasa_v1.jsonl --split dev --k 5
-.venv/bin/python -m src.rag eval --set eval/nasa_hard_v1.jsonl --split dev --k 5
+uv run python -m src.rag index --data data/raw
+uv run python -m src.rag eval --set eval/nasa_v1.jsonl --split dev --k 5
+uv run python -m src.rag eval --set eval/nasa_hard_v1.jsonl --split dev --k 5
 ```
 
-The defaults are the NASA set, `dev` and a cutoff of five. Use `--label` to name the report in `eval/results/`. The CLI always reports hit@1, hit@3 and hit@5. It also reports hit rate, mean reciprocal rank, mean page recall and the share of questions with all gold pages retrieved at the requested cutoff. Use `--split heldout` or `--split all` only for frozen comparisons. Published question files are pinned by hash in `tests/test_agent_contract.py`.
+The defaults are `eval/nasa_v1.jsonl`, `dev`, and a cutoff of five. Use `--label` to name the local report under `eval/results/`. That folder is gitignored. The CLI always reports hit@1, hit@3 and hit@5. It also reports hit rate, mean reciprocal rank, mean page recall and the share of questions with all gold pages retrieved at the requested cutoff. Use `--split heldout` or `--split all` only for frozen comparisons. Published question files are pinned by hash in `tests/test_agent_contract.py`.
 
 ### Abstention and follow-ups
 
@@ -188,4 +264,4 @@ Retrieval always returns its ranked passages when available. Only an empty ranki
 
 For new sets, use JSON Lines with `id`, `question`, `doc`, `gold_pages`, `answer`, `type`, `split` and optional `needs_image` (boolean) and `overlap` (descriptive metadata). Set `doc` to null, `gold_pages` to an empty array and `type` to `unanswerable` together. Its answer can be null. For answerable questions, `ranking_only` scores the raw hits. The top-level end-to-end scores count wrong abstentions as misses. Reports retain original chunk IDs and gold page ranks alongside each decision. Abstention precision, recall, F1 and false-abstain rate are reported separately. A dash or JSON null means the denominator is empty. The reference, document, metadata and pages never enter retrieval.
 
-Use `.venv/bin/python -m src.rag eval --followups resolved --split dev` to score dependent questions. Replace `resolved` with `raw` or `legacy` for the comparisons. The seed question creates history. Only subsequent turns are scored.
+Use `uv run python -m src.rag eval --followups resolved --split dev` to score dependent questions. Replace `resolved` with `raw` or `legacy` for the comparisons. The seed question creates history. Only subsequent turns are scored.
