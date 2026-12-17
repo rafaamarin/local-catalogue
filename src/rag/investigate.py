@@ -26,12 +26,27 @@ TABLE_COLUMNS = (
     "page_or_table",
     "notes",
 )
+FINDINGS_CSV_COLUMNS = (
+    "record_id",
+    "study_label",
+    "outcome",
+    "group",
+    "timepoint",
+    "statistic",
+    "reported_value",
+    "unit_text",
+    "definition_used",
+    "page_or_table",
+    "exact_quote",
+    "notes",
+)
 # These fields keep two rows from being one pooled result. reported_value is
 # added only when both rows cite the same quote.
 POOL_FIELDS = ("study_label", "definition_used", "unit_text", "group", "timepoint")
 
 __all__ = [
     "DEFAULT_FINDINGS",
+    "FINDINGS_CSV_COLUMNS",
     "NOTES_DIR",
     "accept_candidate",
     "group_match",

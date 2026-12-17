@@ -8,6 +8,8 @@ import uuid
 from pathlib import Path
 from time import perf_counter
 
+from src.rag.session import SESSION_DB
+
 
 def run(*args: str, lines: str = "", evidence: int = 3000) -> str:
     cmd = [sys.executable, "-m", "src.rag", *args, "--k", "1",
@@ -44,7 +46,7 @@ def run(*args: str, lines: str = "", evidence: int = 3000) -> str:
 
 def smoke(images: bool = False) -> None:
     name = "smoke"
-    db = Path("rag_index/sessions.sqlite3")
+    db = Path(SESSION_DB)
     if db.exists():
         with sqlite3.connect(db) as con:
             if con.execute("SELECT 1 FROM sessions WHERE name=?", (name,)).fetchone():

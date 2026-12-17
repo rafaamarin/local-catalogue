@@ -13,13 +13,21 @@ from pathlib import Path
 import httpx
 
 from src.rag.draft import Completion, Earlier, Reply, SourceRef, thread_text
-from src.rag.options import Options, add_options, options
-from src.rag.session import Request, Session, active_chat, maintain, source_hint, split_query, subject_for
+from src.rag.options import Options, add_options, options, writer_url
+from src.rag.session import (
+    Request,
+    Session,
+    active_chat,
+    maintain,
+    session_db,
+    source_hint,
+    split_query,
+    subject_for,
+)
 
 if TYPE_CHECKING:
     from src.rag.images import PageImage
 
-_COMPLETION_URL = "http://127.0.0.1:8080/v1/chat/completions"
 _CHAT_SUFFIX = "/chat/completions"
 _MODEL_REQUIRED = (
     "Set RAG_LLM_MODEL to the model id the server was started with. "
@@ -32,7 +40,7 @@ _SERVE_REFUSAL = (
 
 
 def completion_url() -> str:
-    return os.environ.get("RAG_LLM_URL", _COMPLETION_URL)
+    return writer_url()
 
 
 def completion_model() -> str:
@@ -224,8 +232,12 @@ def _start(data: Path | None, name: str | None, limits: Options) -> int:
     return _chat(name, limits)
 
 
+def _catalog_root() -> Path:
+    return Path(__file__).resolve().parents[2]
+
+
 def _chat(name: str | None, limits: Options, *, search_only: bool = False, progress: bool = False) -> int:
-    path = Path(__file__).resolve().parents[2] / "rag_index/sessions.sqlite3"
+    path = session_db(_catalog_root())
     try:
         if search_only:
             return _interactive_chat(name, limits, search_only=True, progress=progress)
@@ -300,7 +312,7 @@ def _interactive_chat(name: str | None, limits: Options, *, search_only: bool = 
         if search_only:
             return run_chat(lines(), write, ask=search, search=search, sources=sources, reindex=reindex,
                             interactive=interactive, diagnostic=diagnostic)
-        recall = Session(root / "rag_index/sessions.sqlite3", name, limits.history_chars)
+        recall = Session(session_db(root), name, limits.history_chars)
         if interactive:
             write(recall.banner() + "\n")
 
@@ -819,7 +831,7 @@ def main() -> None:
         return
     if args.cmd == "chat":
         if args.backup_to or args.restore_from:
-            path = Path(__file__).resolve().parents[2] / "rag_index/sessions.sqlite3"
+            path = session_db(_catalog_root())
             try:
                 print(maintain(path, args.restore_from or args.backup_to,
                                restore=args.restore_from is not None))

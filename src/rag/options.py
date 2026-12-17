@@ -5,6 +5,13 @@ import argparse
 import os
 from dataclasses import dataclass, fields
 
+DEFAULT_WRITER_URL = "http://127.0.0.1:8080/v1/chat/completions"
+
+
+def writer_url() -> str:
+    """OpenAI-compatible completion endpoint. `RAG_LLM_URL` overrides the default."""
+    return os.environ.get("RAG_LLM_URL", DEFAULT_WRITER_URL)
+
 
 @dataclass(frozen=True)
 class Options:
