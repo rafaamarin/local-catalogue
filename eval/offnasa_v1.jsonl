@@ -1,0 +1,9 @@
+{"id":"service-band","question":"Which band is assigned to the LEO orbit class?","doc":"service_classes.pdf","gold_pages":[1],"answer":"UHF","type":"borderless-table","split":"dev"}
+{"id":"service-burst","question":"¿Qué clase de órbita utiliza el modo BURST?","doc":"service_classes.pdf","gold_pages":[1],"answer":"HEO","type":"borderless-table","split":"dev"}
+{"id":"inventory-delta","question":"Which channel does the Delta station use?","doc":"station_inventory.pdf","gold_pages":[1,2],"answer":"ACOUSTIC","type":"continued-table","split":"dev"}
+{"id":"inventory-echo","question":"¿Qué sensor utiliza la estación Echo?","doc":"station_inventory.pdf","gold_pages":[1,2],"answer":"CAMERA","type":"continued-table","split":"dev"}
+{"id":"inspection-before-log","question":"What must be opened before logging the result?","doc":"inspection_protocol.pdf","gold_pages":[1],"answer":"bypass valve","type":"two-columns","split":"dev"}
+{"id":"inspection-after-log","question":"¿A quién hay que avisar después de anotar el resultado?","doc":"inspection_protocol.pdf","gold_pages":[1],"answer":"duty operator","type":"two-columns","split":"dev"}
+{"id":"price-filter-current","question":"¿Cuál es el precio vigente del filtro Harbor?","doc":"harbor_prices_current.pdf","gold_pages":[1],"answer":"24 EUR","type":"versioned-prices","split":"dev"}
+{"id":"price-valve-current","question":"What is the current price of the Harbor valve?","doc":"harbor_prices_current.pdf","gold_pages":[1],"answer":"35 EUR","type":"versioned-prices","split":"dev"}
+{"id":"price-filter-old","question":"What was the price of the Harbor filter in the superseded edition?","doc":"harbor_prices_old.pdf","gold_pages":[1],"answer":"18 EUR","type":"versioned-prices","split":"dev"}
