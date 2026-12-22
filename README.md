@@ -265,3 +265,28 @@ Retrieval always returns its ranked passages when available. Only an empty ranki
 For new sets, use JSON Lines with `id`, `question`, `doc`, `gold_pages`, `answer`, `type`, `split` and optional `needs_image` (boolean) and `overlap` (descriptive metadata). Set `doc` to null, `gold_pages` to an empty array and `type` to `unanswerable` together. Its answer can be null. For answerable questions, `ranking_only` scores the raw hits. The top-level end-to-end scores count wrong abstentions as misses. Reports retain original chunk IDs and gold page ranks alongside each decision. Abstention precision, recall, F1 and false-abstain rate are reported separately. A dash or JSON null means the denominator is empty. The reference, document, metadata and pages never enter retrieval.
 
 Use `uv run python -m src.rag eval --followups resolved --split dev` to score dependent questions. Replace `resolved` with `raw` or `legacy` for the comparisons. The seed question creates history. Only subsequent turns are scored.
+
+## Evals P0 fuera de NASA
+
+Desde la raíz del repo, genera los PDF sintéticos y evalúa la recuperación en un catálogo temporal. `eval/offnasa_v1.jsonl` (9 casos) es un smoke de regresión sobre fallos conocidos, no una métrica de accuracy. Se copia `src/` a un directorio temporal porque `ROOT` apunta a la raíz del repo y todavía no existe `--db`/`RAG_ROOT`, evitando así machacar tu catálogo real. Ejecuta todos los comandos siguientes en la misma sesión de shell para conservar `repo`, `work` y la función `offnasa`. El informe queda en `$work/eval/results/offnasa_v1-dev-k5.json`.
+
+```bash
+repo="$PWD"
+work="$(mktemp -d)"
+cp -R src "$work/"
+uv run python scripts/make_offnasa_fixtures.py "$work/corpus"
+export RAG_EMBED_MODEL="${RAG_EMBED_MODEL:-google/embeddinggemma-2}"
+offnasa() {
+  uv run --project "$repo" --directory "$work" python -m src.rag "$@"
+}
+offnasa index --data corpus
+offnasa eval --set "$repo/eval/offnasa_v1.jsonl" --split dev --k 5
+```
+
+Para comparar las dos versiones de precios con la misma pregunta, usa `ask` y luego `draft` con el servidor de escritura local activo.
+
+```bash
+question="¿Cuál es el precio vigente del filtro Harbor?"
+offnasa ask "$question"
+offnasa draft "$question"
+```
