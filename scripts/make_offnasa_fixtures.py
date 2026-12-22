@@ -45,11 +45,25 @@ def make_fixtures(output: Path) -> None:
 
     with pymupdf.open() as pdf:
         page = pdf.new_page()
-        # Draw across each row. Reading the left column first gives the narrative order.
-        page.insert_text((54, 54), "Inspect the inlet seal.")
-        page.insert_text((310, 54), "Log the result in the register.")
-        page.insert_text((54, 82), "Then open the bypass valve.")
-        page.insert_text((310, 82), "Then notify the duty operator.")
+        # Write column by column, emitting the right column first in the PDF
+        # content stream. PyMuPDF groups each column into its own blocks, but
+        # stream order reads right -> left instead of visual left -> right.
+        page.insert_text(
+            (310, 54),
+            "Log the result in the register.\nRecord the timestamp and reading.",
+        )
+        page.insert_text(
+            (310, 110),
+            "Then notify the duty operator.\nWait for clearance to close.",
+        )
+        page.insert_text(
+            (54, 54),
+            "Inspect the inlet seal.\nCheck the housing pressure gauge.",
+        )
+        page.insert_text(
+            (54, 110),
+            "Then open the bypass valve.\nConfirm flow before proceeding.",
+        )
         pdf.save(output / "inspection_protocol.pdf", no_new_id=True)
 
     for version, label, filter_price, valve_price in (

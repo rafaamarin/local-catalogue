@@ -268,7 +268,7 @@ Use `uv run python -m src.rag eval --followups resolved --split dev` to score de
 
 ## Evals P0 fuera de NASA
 
-Desde la raíz del repo, genera los PDF sintéticos y evalúa la recuperación en un catálogo temporal. Los comandos de indexación y evaluación usan el modelo de embeddings configurado. El informe queda en `$work/eval/results/offnasa_v1-dev-k5.json`.
+Desde la raíz del repo, genera los PDF sintéticos y evalúa la recuperación en un catálogo temporal. `eval/offnasa_v1.jsonl` (9 casos) es un smoke de regresión sobre fallos conocidos, no una métrica de accuracy. Se copia `src/` a un directorio temporal porque `ROOT` apunta a la raíz del repo y todavía no existe `--db`/`RAG_ROOT`, evitando así machacar tu catálogo real. Ejecuta todos los comandos siguientes en la misma sesión de shell para conservar `repo`, `work` y la función `offnasa`. El informe queda en `$work/eval/results/offnasa_v1-dev-k5.json`.
 
 ```bash
 repo="$PWD"

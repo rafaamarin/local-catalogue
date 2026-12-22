@@ -13,11 +13,17 @@ from src.rag.evaluation import load_cases
 
 EVAL_SET = Path(__file__).resolve().parents[1] / "eval" / "offnasa_v1.jsonl"
 INVENTORY_HEADER = "STATION SENSOR CHANNEL"
-COLUMN_ORDER = [
+LEFT_COLUMN_LINES = [
     "Inspect the inlet seal.",
+    "Check the housing pressure gauge.",
     "Then open the bypass valve.",
+    "Confirm flow before proceeding.",
+]
+RIGHT_COLUMN_LINES = [
     "Log the result in the register.",
+    "Record the timestamp and reading.",
     "Then notify the duty operator.",
+    "Wait for clearance to close.",
 ]
 STALE_PRICE = "El filtro Harbor cuesta actualmente 18 EUR [1]."
 
@@ -56,16 +62,23 @@ class OffnasaTest(unittest.TestCase):
         continuation = " ".join(text for locator, text in chunks.items() if locator.startswith("p. 2"))
         self.assertIn(INVENTORY_HEADER, " ".join(continuation.split()))
 
-    def test_two_columns_are_interleaved_today(self):
+    def test_two_columns_follow_pdf_stream_order_right_then_left_today(self):
+        """PyMuPDF get_text('blocks') keeps each column grouped in its own blocks
+        but emits them in PDF stream order (right column before left column)."""
+        with pymupdf.open(self.corpus / "inspection_protocol.pdf") as pdf:
+            blocks = pdf[0].get_text("blocks")
+        self.assertEqual(len(blocks), 4)
+        x0s = [block[0] for block in blocks]
+        self.assertGreater(min(x0s[:2]), max(x0s[2:]))
         text = self.chunks["inspection_protocol.pdf"]["p. 1"]
-        left_top, left_bottom, right_top, right_bottom = COLUMN_ORDER
-        self.assertEqual(text.splitlines()[1:], [left_top, right_top, left_bottom, right_bottom])
+        self.assertEqual(text.splitlines()[1:], RIGHT_COLUMN_LINES + LEFT_COLUMN_LINES)
 
     @unittest.expectedFailure
     def test_two_columns_are_read_left_then_right(self):
+        """Desired visual reading order: left column first, then right column."""
         chunks = self.chunks["inspection_protocol.pdf"]
         lines = [line for text in chunks.values() for line in text.splitlines()[1:]]
-        self.assertEqual(lines, COLUMN_ORDER)
+        self.assertEqual(lines, LEFT_COLUMN_LINES + RIGHT_COLUMN_LINES)
 
     def test_dev_eval_gold_pages_exist_and_contain_the_answers(self):
         cases = load_cases(EVAL_SET, "dev")
