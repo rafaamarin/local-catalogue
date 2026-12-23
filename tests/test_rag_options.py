@@ -85,3 +85,11 @@ class BudgetTest(unittest.TestCase):
         with patch.dict(os.environ, {"RAG_VERIFY_CITATIONS": "maybe"}, clear=True):
             with self.assertRaises(ValueError):
                 options(parser.parse_args([]))
+
+    def test_search_only_ignores_unrelated_env_vars(self):
+        ask_parser = argparse.ArgumentParser()
+        add_options(ask_parser, search_only=True)
+        with patch.dict(os.environ, {"RAG_VERIFY_CITATIONS": "maybe", "RAG_MAX_TOKENS": "oops"}, clear=True):
+            cfg = options(ask_parser.parse_args([]))
+            self.assertEqual(cfg.k, 8)
+            self.assertFalse(cfg.verify_citations)

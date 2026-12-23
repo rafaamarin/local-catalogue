@@ -81,7 +81,10 @@ def options(args: argparse.Namespace) -> Options:
     defaults = _PROFILES.get(name, Options())
     selected = {}
     for field in fields(Options):
-        flag = getattr(args, field.name, None)
+        if not hasattr(args, field.name):
+            selected[field.name] = getattr(defaults, field.name)
+            continue
+        flag = getattr(args, field.name)
         env = "RAG_" + field.name.upper()
         if flag is not None:
             selected[field.name] = flag

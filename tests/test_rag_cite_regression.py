@@ -187,3 +187,187 @@ class CitationBoundaryTest(unittest.TestCase):
         self.assertEqual(first, [1.0])
         self.assertEqual(second, [1.0])
         self.assertEqual([ident for name, ident in seen if name == engine.DOCUMENT_PROMPT], [id_a, id_b])
+
+    def test_contradictory_uncited_passage_does_not_withdraw_cited_claim(self):
+        from src.rag.draft import Reading, guard_cited
+
+        readings = [
+            Reading("p1.pdf", "p. 1", "The pump runs on 48 V."),
+            Reading("p2.pdf", "p. 2", "The return valve runs on 24 V."),
+            Reading("p3.pdf", "p. 3", "The pump runs on 48 V and the return valve runs on 12 V."),
+        ]
+        reply = guard_cited(
+            "The pump runs on 48 V and the return valve runs on 24 V [1][2].",
+            readings,
+            "en",
+            support=lambda _s, _srcs: [0.9051, 0.9003, 0.9565],
+        )
+        self.assertEqual(reply.kind, "cited")
+        self.assertEqual(reply.cited_slots, (1, 2))
+        self.assertNotIn("does not support", reply.text)
+
+    def test_passage_support_uses_resolved_catalog_identity(self):
+        from contextlib import contextmanager
+        from pathlib import Path
+        from unittest.mock import patch
+        from src.rag import engine
+        from src.rag.__main__ import _chat_turn
+        from src.rag.draft import Completion
+        from src.rag.options import Options
+
+        engine._window_vectors.cache_clear()
+        pinned = engine.Embedder("hub:pinned-revision", Path("/models/pinned"))
+        seen = []
+
+        def fake_embed(texts, *, prompt_name, identity=None):
+            seen.append((prompt_name, identity))
+            return [[1.0, 0.0] for _ in texts]
+
+        with (
+            patch.object(engine, "embedding_identity", side_effect=AssertionError("must not resolve unpinned")),
+            patch.object(engine, "embed_texts", side_effect=fake_embed),
+        ):
+            scores = engine.passage_support("claim", ["Source text."], identity=pinned)
+        self.assertEqual(scores, [1.0])
+        self.assertTrue(seen and all(ident == pinned for _, ident in seen))
+
+        @contextmanager
+        def fake_catalog_read():
+            yield engine.CatalogRead(identity=pinned)
+
+        with (
+            patch("src.rag.engine.catalog_read", fake_catalog_read),
+            patch("src.rag.engine.retrieve", return_value=[self.alpha, self.beta]),
+            patch("src.rag.engine.file_chunks", side_effect=lambda path: [self.alpha] if path == "pump.pdf" else [self.beta]),
+            patch("src.rag.__main__.complete_chat", return_value=Completion("The outlet is sealed with a gasket [2].")),
+            patch("src.rag.engine.passage_support", return_value=[0.95, 0.20]) as support,
+        ):
+            _chat_turn("Compare the pump and the valve", limits=Options(verify_citations=True))
+        support.assert_called_once()
+        self.assertEqual(support.call_args.kwargs.get("identity"), pinned)
+
+    def test_withdrawn_citation_remembered_clean_and_repeat_detected(self):
+        from pathlib import Path
+        from unittest.mock import patch
+        from src.rag import __main__ as main_mod
+        from src.rag.chat import Trace, Turn, plain_prose
+        from src.rag.draft import Completion, earlier_block
+        from src.rag.options import Options
+
+        class DummyRecall:
+            def __init__(self):
+                self.turns = []
+            def remember(self, turn, request=None):
+                self.turns.append(turn)
+
+        recall = DummyRecall()
+
+        def run(question, answer):
+            with (
+                patch("src.rag.engine.retrieve", return_value=[self.alpha, self.beta]),
+                patch("src.rag.engine.file_chunks", side_effect=lambda path: [self.alpha] if path == "pump.pdf" else [self.beta]),
+                patch("src.rag.__main__.complete_chat", return_value=Completion(answer)),
+                patch("src.rag.engine.passage_support", return_value=[0.95, 0.20]),
+            ):
+                return main_mod._catalog_turn(
+                    question, Trace, Turn, plain_prose, False, Path("/tmp"),
+                    recall=recall, limits=Options(verify_citations=True),
+                )
+
+        t1 = run("What is the pump and valve configuration?", "The outlet is sealed with a gasket [2].")
+        self.assertIn("Uncited draft", t1.text)
+        self.assertIn("source 2 does not support this", t1.text)
+        self.assertEqual(recall.turns[0].answer, "The outlet is sealed with a gasket.")
+        self.assertNotIn("Uncited draft", earlier_block(recall.turns))
+        self.assertNotIn("does not support", earlier_block(recall.turns))
+
+        run("And is it removable?", "The outlet is sealed with a gasket [2].")
+        self.assertEqual(recall.turns[1].kind, "excerpt")
+
+        # Mixed reply (sentence 1 withdrawn, sentence 2 kept) preserves order for repeat detection.
+        mixed_recall = DummyRecall()
+        mixed_answer = "The outlet is sealed with a gasket [2]. The return valve runs on 24 V [2]."
+        for q in ("What is the pump and valve configuration?", "And is it removable?"):
+            with (
+                patch("src.rag.engine.retrieve", return_value=[self.alpha, self.beta]),
+                patch("src.rag.engine.file_chunks", side_effect=lambda path: [self.alpha] if path == "pump.pdf" else [self.beta]),
+                patch("src.rag.__main__.complete_chat", return_value=Completion(mixed_answer)),
+                patch("src.rag.engine.passage_support", side_effect=[[0.95, 0.20], [0.20, 0.95]]),
+            ):
+                main_mod._catalog_turn(
+                    q, Trace, Turn, plain_prose, False, Path("/tmp"),
+                    recall=mixed_recall, limits=Options(verify_citations=True),
+                )
+        self.assertEqual(mixed_recall.turns[0].answer,
+                         "The outlet is sealed with a gasket. The return valve runs on 24 V [2].")
+        self.assertEqual(mixed_recall.turns[1].kind, "excerpt")
+
+    def test_support_failure_scoped_keeps_prior_withdrawal_and_surfaces_bug(self):
+        from src.rag.draft import Reading, guard_cited
+
+        readings = [
+            Reading("a.pdf", "p. 1", "The outlet is sealed with a gasket."),
+            Reading("b.pdf", "p. 2", "The return valve runs on 24 V."),
+        ]
+        calls = iter([[0.95, 0.20], RuntimeError("second call failed")])
+
+        def flaky(_s, _srcs):
+            item = next(calls)
+            if isinstance(item, Exception):
+                raise item
+            return item
+
+        reply = guard_cited(
+            "The outlet is sealed with a gasket [2]. The return valve runs on 24 V [2].",
+            readings,
+            "en",
+            support=flaky,
+        )
+        self.assertEqual(reply.kind, "mixed")
+        self.assertIn("The return valve runs on 24 V [2].", reply.text)
+        self.assertIn("The outlet is sealed with a gasket. (source 2 does not support this)", reply.text)
+        self.assertIn("Citation support check unavailable; only figures were checked.", reply.notices)
+
+        with self.assertRaises(ValueError):
+            guard_cited("The outlet is sealed with a gasket [1].", readings, "en", support=lambda _s, _srcs: [])
+        with self.assertRaises(TypeError):
+            guard_cited("The outlet is sealed with a gasket [1].", readings, "en", support=lambda _s, _srcs: None)
+
+    def test_non_finite_support_score_warns_as_unavailable(self):
+        from src.rag.draft import Reading, guard_cited
+
+        readings = [
+            Reading("a.pdf", "p. 1", "The outlet is sealed with a gasket."),
+            Reading("b.pdf", "p. 2", "The return valve runs on 24 V."),
+        ]
+        reply = guard_cited(
+            "The outlet is sealed with a gasket [2].",
+            readings,
+            "en",
+            support=lambda _s, _srcs: [1.0, float("nan")],
+        )
+        self.assertEqual(reply.kind, "cited")
+        self.assertIn("Citation support check unavailable; only figures were checked.", reply.notices)
+
+    def test_withdrawal_note_plural_agreement(self):
+        from src.rag.draft import Reading, guard_cited
+
+        readings = [
+            Reading("a.pdf", "p. 1", "The valve is open."),
+            Reading("b.pdf", "p. 2", "The cover is removable."),
+            Reading("c.pdf", "p. 3", "The outlet is sealed with a gasket."),
+        ]
+        en = guard_cited(
+            "The outlet is sealed with a gasket [1][2].",
+            readings,
+            "en",
+            support=lambda _s, _srcs: [0.2, 0.3, 0.95],
+        )
+        es = guard_cited(
+            "La salida está sellada con una junta [1][2].",
+            readings,
+            "es",
+            support=lambda _s, _srcs: [0.2, 0.3, 0.95],
+        )
+        self.assertIn("(sources 1 and 2 do not support this)", en.text)
+        self.assertIn("(las fuentes 1 y 2 no lo respaldan)", es.text)

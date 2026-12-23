@@ -583,9 +583,10 @@ def embed_texts(texts: list[str], *, prompt_name: str,
     return rows  # type: ignore[return-value]
 
 
-def passage_support(sentence: str, sources: list[str]) -> list[float]:
+def passage_support(sentence: str, sources: list[str], *,
+                    identity: Embedder | None = None) -> list[float]:
     """Best cosine between the sentence and any one- or two-sentence window of each source."""
-    identity = embedding_identity()
+    identity = identity or embedding_identity()
     query, = embed_texts([sentence], prompt_name=QUERY_PROMPT, identity=identity)
     return [max((sum(a * b for a, b in zip(query, window))
                  for window in _window_vectors(identity, source)),

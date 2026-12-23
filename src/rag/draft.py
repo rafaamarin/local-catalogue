@@ -6,6 +6,7 @@ This module does not open a socket.
 
 from __future__ import annotations
 
+import math
 import re
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
@@ -509,12 +510,27 @@ class Completion:
 ReplyKind = Literal["cited", "uncited", "mixed", "excerpt", "insufficient", "error", "legacy", "finding"]
 
 
+_SUPPORT_UNAVAILABLE = "Citation support check unavailable; only figures were checked."
+
+
+def _withdrawal_note(ids: list[int], language: str) -> str:
+    unique = [str(n) for n in dict.fromkeys(ids)]
+    if len(unique) == 1:
+        return (f"la fuente {unique[0]} no lo respalda" if language == "es"
+                else f"source {unique[0]} does not support this")
+    conj = "y" if language == "es" else "and"
+    listed = f"{', '.join(unique[:-1])} {conj} {unique[-1]}"
+    return (f"las fuentes {listed} no lo respaldan" if language == "es"
+            else f"sources {listed} do not support this")
+
+
 @dataclass(frozen=True)
 class Reply:
     kind: ReplyKind
     text: str
     cited_slots: tuple[int, ...] = ()
     notices: tuple[str, ...] = ()
+    remembered: str = ""
 
 
 def guard_cited(text: str, readings: list[Reading], language: str,
@@ -528,7 +544,9 @@ def guard_cited(text: str, readings: list[Reading], language: str,
 
     sources = [re.sub(r"(?m)^\[(?:pdf|table|text|dataset)\] .*?$", "", r.text) for r in readings]
     sources = [" ".join(source.split()) for source in sources]
-    cited, uncited, slots = [], [], {}
+    cited, uncited, clean_order, slots, notices = [], [], [], {}, []
+    support_failed = False
+    withdrawn = False
     # A final trailing citation belongs to the preceding sentence.
     text = re.sub(r"([.!?])[ \t]+(\[\d+\])\s*\Z", r" \2\1", text)
     for sentence in _sentences(text):
@@ -539,16 +557,29 @@ def guard_cited(text: str, readings: list[Reading], language: str,
         if tags:
             ids = [int(tag[1:-1]) for tag in tags]
             if all(1 <= n <= len(sources) for n in ids) and _catalog_sentence_ok(sentence, [sources[n-1] for n in ids]):
-                if support and len(set(ids)) < len(sources):
-                    scores = support(" ".join(bare.split()), sources)
-                    others = [s for n, s in enumerate(scores, 1) if n not in ids]
-                    if max(others) - max(scores[n-1] for n in ids) > SUPPORT_MARGIN:
-                        numbers = ", ".join(map(str, dict.fromkeys(ids)))
-                        claim = re.sub(r"\s+([.!?,;:])", r"\1", " ".join(bare.split()))
-                        uncited.append(f"{claim} (" + (f"la fuente {numbers} no lo respalda"
-                                       if language == "es" else f"source {numbers} does not support this") + ")")
-                        continue
+                if support and not support_failed and len(set(ids)) < len(sources):
+                    try:
+                        scores = support(" ".join(bare.split()), sources)
+                    except Exception:
+                        support_failed = True
+                        notices.append(_SUPPORT_UNAVAILABLE)
+                    else:
+                        if len(scores) != len(sources):
+                            raise ValueError(f"Expected {len(sources)} support scores, got {len(scores)}.")
+                        if not all(isinstance(s, (int, float)) and math.isfinite(s) for s in scores):
+                            support_failed = True
+                            notices.append(_SUPPORT_UNAVAILABLE)
+                        else:
+                            others = [s for n, s in enumerate(scores, 1)
+                                      if n not in ids and _catalog_sentence_ok(sentence, [sources[n-1]])]
+                            if others and max(others) - max(scores[n-1] for n in ids) > SUPPORT_MARGIN:
+                                claim = re.sub(r"\s+([.!?,;:])", r"\1", " ".join(bare.split()))
+                                uncited.append(f"{claim} ({_withdrawal_note(ids, language)})")
+                                clean_order.append(claim)
+                                withdrawn = True
+                                continue
                 cited.append(sentence)
+                clean_order.append(sentence)
                 slots.update(dict.fromkeys(ids))
             continue
         if not _catalog_sentence_ok(sentence, sources):
@@ -557,18 +588,21 @@ def guard_cited(text: str, readings: list[Reading], language: str,
         matching = next((i for i, source in enumerate(sources, 1) if quote in source), None)
         if matching is None:
             uncited.append(sentence)
+            clean_order.append(sentence)
         else:
             cited.append(f"{sentence} [{matching}]")
+            clean_order.append(f"{sentence} [{matching}]")
             slots[matching] = None
     if not cited and not uncited:
-        return Reply("excerpt", INSUFFICIENT[language])
+        return Reply("excerpt", INSUFFICIENT[language], notices=tuple(notices))
     body = " ".join(cited)
     if uncited:
         label = ("Borrador sin citas · compruébalo con los pasajes" if language == "es"
                  else "Uncited draft · verify against the passages")
         body = "\n\n".join(filter(None, (body, f"{label}\n{' '.join(uncited)}")))
     kind = "mixed" if cited and uncited else "cited" if cited else "uncited"
-    return Reply(kind, body, tuple(slots))
+    remembered = " ".join(clean_order) if withdrawn else ""
+    return Reply(kind, body, tuple(slots), tuple(notices), remembered)
 
 
 def _claims(text: str) -> list[str]:

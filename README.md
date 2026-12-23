@@ -231,7 +231,7 @@ Both profiles keep images opt-in, and evaluation keeps its own retrieval cutoff.
 
 The client reserves the output and 128 template tokens, then counts each UTF-8 byte of message text as one token. This conservative estimate for byte-level tokenizers can leave room unused. Actual tokenization and template size depend on the server. Oversized questions fail locally. The terminal discloses shortened history, clipped selected passages, omitted images and writer length stops. The numeric guard sees only supplied evidence. Structured findings notes remain whole or fail the combined budget check.
 
-Opt in to citation support checks with `--verify-citations` or `RAG_VERIFY_CITATIONS=1`: on 50 new cases it caught 12 of 12 wrong-source citations, 2 of 6 subject swaps, and 0 of 6 invented claims. It stays off by default because it adds roughly 2 s with 3 short readings and 8–12 s with 8 long readings (measured on a shared 8-core CPU), and falls back to the figure guard with a notice if embedding fails.
+Opt in to citation support checks on `chat`, `draft`, and `start` with `--verify-citations` or `RAG_VERIFY_CITATIONS=1` (off by default). It catches wrong-source citations (12/12 on the 50-case set, 8/8 on a 48-case blind set) and part of subject swaps (2/6 and 5/8), but does not detect invented claims (0/6 and 0/8), does not act with a single passage or when all passages are cited, and one valid citation in `[1][2]` can mask an invalid one. On a shared 8-core CPU with `google/embeddinggemma-2`, cold window scoring adds ~0.15–0.23 s for 3 short passages (or ~2 s for 3×4 KB passages) and ~3.4–12 s for 8 long passages depending on passage length and load; if embedding fails, it falls back to the figure guard with a notice.
 
 ## PDF images
 
