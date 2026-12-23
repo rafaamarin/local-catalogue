@@ -72,15 +72,25 @@ def _is_table_line(line: str) -> bool:
     return len(_SPACE_RUN_RE.findall(line)) >= 2
 
 
-def _is_heading_line(line: str) -> bool:
+def _is_all_caps_line(line: str) -> bool:
     stripped = line.strip()
     if not stripped or len(stripped) > 80:
         return False
-    if stripped == stripped.upper() and any(char.isalpha() for char in stripped):
+    return stripped == stripped.upper() and any(char.isalpha() for char in stripped)
+
+
+def _is_explicit_heading(line: str) -> bool:
+    stripped = line.strip()
+    if not stripped or len(stripped) > 80:
+        return False
+    return stripped.endswith(":") or _HEADING_RE.match(stripped) is not None
+
+
+def _is_heading_line(line: str) -> bool:
+    if _is_explicit_heading(line):
         return True
-    if stripped.endswith(":"):
-        return True
-    return _HEADING_RE.match(stripped) is not None
+    stripped = line.strip()
+    return _is_all_caps_line(line) and sum(char.isalpha() for char in stripped) >= 4
 
 
 def _locator(page_number: int, heading: str | None, suffix: str = "") -> str:
@@ -117,11 +127,12 @@ def split_page(text: str, page_number: int) -> list[tuple[str, str]]:
     lines = text.replace("\x00", " ").splitlines()
     chunks: list[tuple[str, str]] = []
     heading: str | None = None
+    heading_emitted = False
     prose: list[str] = []
     index = 0
 
     def emit_prose() -> None:
-        nonlocal prose
+        nonlocal prose, heading_emitted
         if not prose:
             return
         body = "\n".join(prose).strip()
@@ -135,6 +146,14 @@ def split_page(text: str, page_number: int) -> list[tuple[str, str]]:
         for part in parts:
             chunk_body = f"{heading}\n{part}" if heading else part
             chunks.append((_locator(page_number, heading), chunk_body))
+        if heading is not None:
+            heading_emitted = True
+
+    def flush_orphan_heading() -> None:
+        nonlocal heading, heading_emitted
+        if heading is not None and not heading_emitted:
+            chunks.append((_locator(page_number, None), heading))
+            heading_emitted = True
 
     while index < len(lines):
         line = lines[index]
@@ -149,15 +168,34 @@ def split_page(text: str, page_number: int) -> list[tuple[str, str]]:
             body = "\n".join(body_lines)
             if body.strip():
                 chunks.append((_locator(page_number, heading, " table"), body))
+                if heading is not None:
+                    heading_emitted = True
             continue
+        if _is_all_caps_line(line) and not _is_explicit_heading(line):
+            end = index
+            while (
+                end < len(lines)
+                and _is_all_caps_line(lines[end])
+                and not _is_table_line(lines[end])
+                and not _is_explicit_heading(lines[end])
+            ):
+                end += 1
+            has_following_body = any(l.strip() for l in lines[end:])
+            if end - index >= 2 or not _is_heading_line(line) or not has_following_body:
+                prose.extend(lines[index:end])
+                index = end
+                continue
         if _is_heading_line(line):
             emit_prose()
+            flush_orphan_heading()
             heading = line.strip()
+            heading_emitted = False
             index += 1
             continue
         prose.append(line)
         index += 1
     emit_prose()
+    flush_orphan_heading()
     return _unique_locators(chunks)
 
 

@@ -38,15 +38,9 @@ class OffnasaTest(unittest.TestCase):
             chunks, _ = chunk_pdf(path, path.name)
             cls.chunks[path.name] = {chunk.locator: chunk.chunk_text for chunk in chunks}
 
-    def test_borderless_uppercase_cells_are_dropped_today(self):
-        chunks = self.chunks["service_classes.pdf"]
-        self.assertEqual(list(chunks), ["p. 1"])
-        self.assertEqual(chunks["p. 1"].splitlines()[1:], ["Service classes"])
-
-    @unittest.expectedFailure
     def test_borderless_uppercase_rows_are_preserved(self):
         text = " ".join(self.chunks["service_classes.pdf"].values())
-        for row in ("LEO UHF RELAY", "HEO VHF BURST", "GEO SHF BEACON"):
+        for row in ("ORBIT BAND MODE", "LEO UHF RELAY", "HEO VHF BURST", "GEO SHF BEACON"):
             self.assertRegex(text, r"\b" + r"\s+".join(row.split()) + r"\b")
 
     def test_continuation_keeps_rows_but_loses_header_today(self):

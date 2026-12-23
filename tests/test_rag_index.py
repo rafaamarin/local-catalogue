@@ -86,7 +86,7 @@ class StaleIndexTest(unittest.TestCase):
             "model_name": model_name, "embedding_dim": dim, "chunk_count": 1,
             "data_dir": "data", "inputs": {}, "layout": "blocks", "page_images": True,
             "schema_version": 1, "embedding_revision": self.identity.revision,
-            "embedding_key": self.identity.key, "chunker_version": 1, "render_version": 1,
+            "embedding_key": self.identity.key, "chunker_version": engine.CHUNKER_VERSION, "render_version": engine.RENDER_VERSION,
         }
         manifest["snapshot_id"] = engine._snapshot_id(manifest)
         with duckdb.connect(str(self.db_path)) as con:
@@ -472,7 +472,7 @@ assert "torch" not in sys.modules
 
     def test_prefix_or_chunker_change_invalidates_reuse(self):
         first = index_catalog(data_dir=self.data)
-        with patch.object(engine, "CHUNKER_VERSION", 2):
+        with patch.object(engine, "CHUNKER_VERSION", engine.CHUNKER_VERSION + 1):
             with self.assertRaisesRegex(RuntimeError, "pipeline"):
                 index_catalog(rebuild=False)
             rebuilt = index_catalog(data_dir=self.data)

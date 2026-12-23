@@ -46,7 +46,7 @@ EMBED_PREFIXES = {
     DOCUMENT_PROMPT: "title: none | text: ",
 }
 INDEX_SCHEMA = 1
-CHUNKER_VERSION = 1
+CHUNKER_VERSION = 2
 RENDER_VERSION = 1
 
 # Long PDF sections still use the 1,400-character window in chunks.split_page.
