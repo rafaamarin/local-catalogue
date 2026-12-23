@@ -28,6 +28,7 @@ class AgentTest(unittest.TestCase):
             patch("src.rag.engine.retrieve", side_effect=[[self.alpha], [self.beta]]) as search,
             patch("src.rag.engine.file_chunks", return_value=[self.alpha, self.beta]) as load,
             patch("src.rag.__main__.complete_chat", side_effect=writer) as complete,
+            patch("src.rag.engine.passage_support", side_effect=lambda _c, sources: [0.5] * len(sources)) as support,
         ):
             turn = _chat_turn("Compare Alpha and Beta", emit=events.append)
         self.assertEqual([e.stage for e in events],
@@ -37,6 +38,7 @@ class AgentTest(unittest.TestCase):
         self.assertEqual(complete.call_count, 1)
         self.assertEqual([t.locator for t in turn.traces], ["p. 1", "p. 9"])
         self.assertIn("Beta counts 22 stars [2].", turn.text)
+        self.assertEqual(support.call_count, 2)
 
     def test_large_first_neighborhood_cannot_starve_comparison(self):
         alpha = Hit("a", "notes.pdf", "pdf", "p. 1",

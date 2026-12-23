@@ -1,6 +1,6 @@
 """One paragraph drafted from supporting fragments.
 
-Packing and the number guard are pure.
+Packing and the number guard are pure. The citation support check takes its scorer as an argument.
 This module does not open a socket.
 """
 
@@ -434,6 +434,10 @@ _MEASUREMENT = re.compile(r"%|percent|pounds?|lbs?|tons?|kg|km|miles?|(?:kilo)?m
 _NONUNITS = {"a", "an", "and", "at", "by", "for", "in", "is", "of", "on", "or", "the", "was",
              "were", "with", "de", "en", "el", "la", "y"}
 _LENGTH_NOTICE = "Writer stopped at its length limit."
+# A cited claim is withdrawn when an uncited passage matches it better by this cosine margin.
+# Fixed on 84 written claims over NASA pages, then checked once on 50 new ones.
+SUPPORT_MARGIN = 0.02
+Support = Callable[[str, list[str]], list[float]]
 
 
 def _quantity_unit(text: str, start: int) -> str:
@@ -513,8 +517,13 @@ class Reply:
     notices: tuple[str, ...] = ()
 
 
-def guard_cited(text: str, readings: list[Reading], language: str) -> Reply:
-    """Keep valid attributions and label usable sentences with no citation."""
+def guard_cited(text: str, readings: list[Reading], language: str,
+                support: Support | None = None) -> Reply:
+    """Keep valid attributions and label usable sentences with no citation.
+
+    With `support`, a cited claim that another passage matches clearly better moves to the
+    uncited draft with a note. Without it, only figures, DOIs and ranges are checked.
+    """
     from src.rag.engine import INSUFFICIENT
 
     sources = [re.sub(r"(?m)^\[(?:pdf|table|text|dataset)\] .*?$", "", r.text) for r in readings]
@@ -530,6 +539,15 @@ def guard_cited(text: str, readings: list[Reading], language: str) -> Reply:
         if tags:
             ids = [int(tag[1:-1]) for tag in tags]
             if all(1 <= n <= len(sources) for n in ids) and _catalog_sentence_ok(sentence, [sources[n-1] for n in ids]):
+                if support and len(set(ids)) < len(sources):
+                    scores = support(" ".join(bare.split()), sources)
+                    others = [s for n, s in enumerate(scores, 1) if n not in ids]
+                    if max(others) - max(scores[n-1] for n in ids) > SUPPORT_MARGIN:
+                        numbers = ", ".join(map(str, dict.fromkeys(ids)))
+                        claim = re.sub(r"\s+([.!?,;:])", r"\1", " ".join(bare.split()))
+                        uncited.append(f"{claim} (" + (f"la fuente {numbers} no lo respalda"
+                                       if language == "es" else f"source {numbers} does not support this") + ")")
+                        continue
                 cited.append(sentence)
                 slots.update(dict.fromkeys(ids))
             continue

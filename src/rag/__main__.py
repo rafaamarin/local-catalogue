@@ -474,7 +474,8 @@ def _catalog_turn(
         fit_prompt,
         panel_and_support,
     )
-    from src.rag.engine import INSUFFICIENT, catalog_read, is_spanish, short_quote, warning_reason
+    from src.rag.engine import (INSUFFICIENT, catalog_read, is_spanish, passage_support, short_quote,
+                                 warning_reason)
     from src.rag.steer import HYPOTHESIS_LABEL, hypothesis_request
     from src.rag.theme import color_scope, paint
 
@@ -557,7 +558,7 @@ def _catalog_turn(
                     raise
                 notices = ("Writer rejected image input. Retried with text only.",)
                 raw = complete_chat(READING, prompt.user, limits=limits)
-            reply = guard_cited(plain(raw.text), readings, language)
+            reply = guard_cited(plain(raw.text), readings, language, support=passage_support)
             if subject and prior and reply.kind in ("cited", "uncited", "mixed"):
                 def normalize(text):
                     return " ".join(re.sub(r"\[\d+\]", "", text).strip(" .").casefold().split())
