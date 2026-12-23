@@ -68,3 +68,28 @@ class BudgetTest(unittest.TestCase):
             choice["message"]["content"] = None
             with self.assertRaisesRegex(RuntimeError, "length limit"):
                 complete_chat("s", "q")
+
+    def test_verify_citations_defaults_off_and_respects_env_and_cli_precedence(self):
+        parser = argparse.ArgumentParser()
+        add_options(parser)
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertFalse(options(parser.parse_args([])).verify_citations)
+            self.assertFalse(options(parser.parse_args(["--profile", "cpu"])).verify_citations)
+            self.assertTrue(options(parser.parse_args(["--verify-citations"])).verify_citations)
+        with patch.dict(os.environ, {"RAG_VERIFY_CITATIONS": "1"}, clear=True):
+            self.assertTrue(options(parser.parse_args([])).verify_citations)
+            self.assertFalse(options(parser.parse_args(["--no-verify-citations"])).verify_citations)
+        with patch.dict(os.environ, {"RAG_VERIFY_CITATIONS": "0"}, clear=True):
+            self.assertFalse(options(parser.parse_args([])).verify_citations)
+            self.assertTrue(options(parser.parse_args(["--verify-citations"])).verify_citations)
+        with patch.dict(os.environ, {"RAG_VERIFY_CITATIONS": "maybe"}, clear=True):
+            with self.assertRaises(ValueError):
+                options(parser.parse_args([]))
+
+    def test_search_only_ignores_unrelated_env_vars(self):
+        ask_parser = argparse.ArgumentParser()
+        add_options(ask_parser, search_only=True)
+        with patch.dict(os.environ, {"RAG_VERIFY_CITATIONS": "maybe", "RAG_MAX_TOKENS": "oops"}, clear=True):
+            cfg = options(ask_parser.parse_args([]))
+            self.assertEqual(cfg.k, 8)
+            self.assertFalse(cfg.verify_citations)

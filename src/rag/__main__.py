@@ -474,7 +474,8 @@ def _catalog_turn(
         fit_prompt,
         panel_and_support,
     )
-    from src.rag.engine import INSUFFICIENT, catalog_read, is_spanish, short_quote, warning_reason
+    from src.rag.engine import (INSUFFICIENT, catalog_read, is_spanish, passage_support, short_quote,
+                                 warning_reason)
     from src.rag.steer import HYPOTHESIS_LABEL, hypothesis_request
     from src.rag.theme import color_scope, paint
 
@@ -521,6 +522,7 @@ def _catalog_turn(
             images = [image for image in images if image.citation <= len(prompt.readings)]
             readings = prompt.readings
             packed = [reading.anchor for reading in readings]
+            identity = catalog.identity
             manifest = catalog.manifest or {}
             snapshot_id = manifest.get("snapshot_id")
             hashes = manifest.get("inputs", {})
@@ -557,21 +559,30 @@ def _catalog_turn(
                     raise
                 notices = ("Writer rejected image input. Retried with text only.",)
                 raw = complete_chat(READING, prompt.user, limits=limits)
-            reply = guard_cited(plain(raw.text), readings, language)
+            cleaned = plain(raw.text)
+            support = (
+                (lambda sentence, sources: passage_support(sentence, sources, identity=identity))
+                if identity is not None else passage_support
+            ) if limits.verify_citations else None
+            reply = guard_cited(cleaned, readings, language, support=support)
             if subject and prior and reply.kind in ("cited", "uncited", "mixed"):
                 def normalize(text):
-                    return " ".join(re.sub(r"\[\d+\]", "", text).strip(" .").casefold().split())
+                    cleaned = re.sub(r"\s+([.!?,;:])", r"\1", re.sub(r"\[\d+\]", "", text))
+                    return " ".join(cleaned.strip(" .").casefold().split())
                 last = next((turn for turn in reversed(prior)
                              if turn.kind not in ("error", "insufficient", "finding")), None)
                 if last and normalize(raw.text) == normalize(last.answer):
-                    reply = Reply("excerpt", INSUFFICIENT[language])
+                    reply = Reply("excerpt", INSUFFICIENT[language], notices=reply.notices)
             if reply.kind == "excerpt":
                 quote = short_quote(readings[0].text, search)
                 label = "Pasaje más cercano" if language == "es" else "Closest excerpt"
-                reply = replace(reply, text=f"{label}\n{quote}")
+                reply = replace(reply, text=f"{label}\n{quote}", remembered="")
             if hypothesis_request(question) and not reply.text.startswith(HYPOTHESIS_LABEL):
-                reply = replace(reply, text=f"{HYPOTHESIS_LABEL}\n{reply.text}")
-            return replace(reply, notices=notices + raw.notices)
+                remembered = (f"{HYPOTHESIS_LABEL}\n{reply.remembered}"
+                              if reply.remembered and not reply.remembered.startswith(HYPOTHESIS_LABEL)
+                              else reply.remembered)
+                reply = replace(reply, text=f"{HYPOTHESIS_LABEL}\n{reply.text}", remembered=remembered)
+            return replace(reply, notices=notices + reply.notices + raw.notices)
 
         def shown(paragraph: str, *, failed: bool = False) -> str:
             body = explanation_text(paragraph, failed=failed)
@@ -591,7 +602,7 @@ def _catalog_turn(
         cited = tuple(dict.fromkeys(packed[slot-1].chunk_id for slot in reply.cited_slots))
         hint = source_hint(packed[reply.cited_slots[0]-1]) if reply.kind == "cited" else ""
         answer = "\n".join((reply.text, *reply.notices))
-        _remember(recall, question, answer, cited, hint, request=request, kind=reply.kind,
+        _remember(recall, question, reply.remembered or answer, cited, hint, request=request, kind=reply.kind,
                   refs=refs, snapshot_id=snapshot_id, search_text=query)
         return turn_type(shown(answer), traces)
 
