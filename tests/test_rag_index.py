@@ -79,8 +79,16 @@ class StaleIndexTest(unittest.TestCase):
                     "text",
                     "p. 1",
                     "the figure was 17 percent",
-                    [0.0] * dim,
+                    [1.0] + [0.0] * (dim - 1),
                 ],
+            )
+            con.execute(
+                """
+                CREATE TABLE page_images (
+                    source_path VARCHAR, page INTEGER, jpeg BLOB, image_area DOUBLE, chars INTEGER,
+                    PRIMARY KEY (source_path, page)
+                )
+                """
             )
         finally:
             con.close()
@@ -760,3 +768,206 @@ class IncrementalIndexingTests(unittest.TestCase):
         self.assertIn("reused 2, computed 1", out2)
         self.assertEqual(len(self.calls), 2)
         self.assertEqual(self.calls[1], ["distinct chunk text"])
+
+    def _dump_db(self, db_path: Path) -> dict[str, object]:
+        with duckdb.connect(str(db_path), read_only=True) as db:
+            manifest = engine.read_manifest(db)
+            chunks = db.execute(
+                "SELECT chunk_id, source_path, modality, locator, chunk_text, embedding "
+                "FROM chunks ORDER BY chunk_id"
+            ).fetchall()
+            images = db.execute(
+                "SELECT source_path, page, jpeg, image_area, chars "
+                "FROM page_images ORDER BY source_path, page"
+            ).fetchall()
+        manifest = dict(manifest)
+        manifest.pop("vector_db_path", None)
+        return {
+            "manifest": manifest,
+            "chunks": [(*row[:5], [round(float(v), 6) for v in row[5]]) for row in chunks],
+            "page_images": [(r[0], r[1], bytes(r[2]), round(float(r[3]), 6), r[4]) for r in images],
+        }
+
+    def _fresh_dump(self) -> dict[str, object]:
+        fresh_db = self.root / "fresh.duckdb"
+        fresh_manifest = self.root / "fresh_manifest.json"
+        with patch.multiple(engine, DB_PATH=fresh_db, MANIFEST_PATH=fresh_manifest):
+            self._run_index(force=True)
+        return self._dump_db(fresh_db)
+
+    def _write_pdf(self, name: str, text: str | None) -> Path:
+        import pymupdf
+
+        path = self.data / name
+        doc = pymupdf.open()
+        page = doc.new_page()
+        if text:
+            page.insert_text((72, 72), text)
+        doc.save(path)
+        doc.close()
+        return path
+
+    def test_broken_chunks_view_rebuilds_to_match_fresh(self) -> None:
+        self._run_index()
+        engine._close_snapshot()
+        with duckdb.connect(str(engine.DB_PATH)) as db:
+            db.execute("DROP TABLE chunks")
+            db.execute("CREATE TABLE _missing_table (x INT)")
+            db.execute("CREATE VIEW chunks AS SELECT * FROM _missing_table")
+            db.execute("DROP TABLE _missing_table")
+        _, out = self._run_index()
+        self.assertNotIn("catalog up to date", out)
+        self.assertIn("reused 0, computed 2", out)
+        self.assertEqual(self._dump_db(engine.DB_PATH), self._fresh_dump())
+
+    def test_manifest_missing_embedding_key_rebuilds_to_match_fresh(self) -> None:
+        self._run_index()
+        manifest = engine.read_manifest()
+        manifest.pop("embedding_key")
+        engine._close_snapshot()
+        with duckdb.connect(str(engine.DB_PATH)) as db:
+            db.execute("UPDATE catalog_metadata SET payload = ?", [json.dumps(manifest)])
+        _, out = self._run_index()
+        self.assertNotIn("catalog up to date", out)
+        self.assertIn("reused 0, computed 2", out)
+        self.assertEqual(self._dump_db(engine.DB_PATH), self._fresh_dump())
+
+    def test_manifest_missing_inputs_rebuilds_to_match_fresh(self) -> None:
+        self._run_index()
+        manifest = engine.read_manifest()
+        manifest.pop("inputs")
+        engine._close_snapshot()
+        with duckdb.connect(str(engine.DB_PATH)) as db:
+            db.execute("UPDATE catalog_metadata SET payload = ?", [json.dumps(manifest)])
+        _, out = self._run_index()
+        self.assertNotIn("catalog up to date", out)
+        self.assertEqual(self._dump_db(engine.DB_PATH), self._fresh_dump())
+
+    def test_nan_vector_with_unchanged_files_rebuilds_without_reusing_nan(self) -> None:
+        self._run_index()
+        engine._close_snapshot()
+        nan_vec = [float("nan")] * EMBED_DIM
+        with duckdb.connect(str(engine.DB_PATH)) as db:
+            bad_id = db.execute("SELECT chunk_id FROM chunks ORDER BY chunk_id LIMIT 1").fetchone()[0]
+            db.execute("UPDATE chunks SET embedding = ? WHERE chunk_id = ?", [nan_vec, bad_id])
+        _, out = self._run_index()
+        self.assertNotIn("catalog up to date", out)
+        self.assertIn("reused 1, computed 1", out)
+        self.assertEqual(self._dump_db(engine.DB_PATH), self._fresh_dump())
+
+    def test_dropped_embedding_column_with_unchanged_files_rebuilds_to_match_fresh(self) -> None:
+        self._run_index()
+        engine._close_snapshot()
+        with duckdb.connect(str(engine.DB_PATH)) as db:
+            db.execute("ALTER TABLE chunks DROP COLUMN embedding")
+        _, out = self._run_index()
+        self.assertNotIn("catalog up to date", out)
+        self.assertIn("reused 0, computed 2", out)
+        self.assertEqual(self._dump_db(engine.DB_PATH), self._fresh_dump())
+
+    def test_emptied_page_images_with_pdf_rebuilds_to_match_fresh(self) -> None:
+        self._write_pdf("doc.pdf", "Sample indexed PDF text for thumbnail check.")
+        self._run_index()
+        engine._close_snapshot()
+        with duckdb.connect(str(engine.DB_PATH)) as db:
+            db.execute("DELETE FROM page_images")
+        _, out = self._run_index()
+        self.assertNotIn("catalog up to date", out)
+        self.assertEqual(self._dump_db(engine.DB_PATH), self._fresh_dump())
+
+    def test_dropped_page_images_with_pdf_rebuilds_to_match_fresh(self) -> None:
+        self._write_pdf("doc.pdf", "Sample indexed PDF text for dropped table check.")
+        self._run_index()
+        engine._close_snapshot()
+        with duckdb.connect(str(engine.DB_PATH)) as db:
+            db.execute("DROP TABLE page_images")
+        _, out = self._run_index()
+        self.assertNotIn("catalog up to date", out)
+        self.assertEqual(self._dump_db(engine.DB_PATH), self._fresh_dump())
+
+    def test_unextractable_pdf_without_page_images_stays_up_to_date(self) -> None:
+        self._write_pdf("blank.pdf", None)
+        first, _ = self._run_index()
+        with patch.object(engine, "collect_chunks", side_effect=AssertionError("should not collect")):
+            second, out = self._run_index()
+        self.assertEqual(second["snapshot_id"], first["snapshot_id"])
+        self.assertIn("catalog up to date: reused 2, computed 0", out)
+
+    def test_force_with_rebuild_false_is_rejected(self) -> None:
+        with self.assertRaises(ValueError):
+            self._run_index(rebuild=False, force=True)
+
+    def test_zero_vector_alongside_healthy_row_rebuilds_to_match_fresh(self) -> None:
+        self._run_index()
+        engine._close_snapshot()
+        zero_vec = [0.0] * EMBED_DIM
+        with duckdb.connect(str(engine.DB_PATH)) as db:
+            bad_id = db.execute("SELECT chunk_id FROM chunks ORDER BY chunk_id LIMIT 1").fetchone()[0]
+            db.execute("UPDATE chunks SET embedding = ? WHERE chunk_id = ?", [zero_vec, bad_id])
+        _, out = self._run_index()
+        self.assertNotIn("catalog up to date", out)
+        self.assertIn("reused 1, computed 1", out)
+        self.assertEqual(self._dump_db(engine.DB_PATH), self._fresh_dump())
+
+    def test_double_overflow_vector_is_not_reused_and_rebuilds_cleanly(self) -> None:
+        self._run_index()
+        engine._close_snapshot()
+        with duckdb.connect(str(engine.DB_PATH)) as db:
+            row = db.execute("SELECT chunk_id, source_path, modality, locator, chunk_text FROM chunks ORDER BY chunk_id LIMIT 1").fetchone()
+            db.execute("DROP TABLE chunks")
+            db.execute(
+                f"""
+                CREATE TABLE chunks (
+                    chunk_id VARCHAR PRIMARY KEY,
+                    source_path VARCHAR NOT NULL,
+                    modality VARCHAR NOT NULL,
+                    locator VARCHAR NOT NULL,
+                    chunk_text VARCHAR NOT NULL,
+                    embedding DOUBLE[{EMBED_DIM}]
+                )
+                """
+            )
+            db.execute("INSERT INTO chunks VALUES (?, ?, ?, ?, ?, ?)", [*row, [1e100] + [0.0] * (EMBED_DIM - 1)])
+        self.b.write_text("beta edited to trigger rebuild")
+        _, out = self._run_index()
+        self.assertNotIn("catalog up to date", out)
+        self.assertIn("reused 0, computed 2", out)
+        self.assertEqual(self._dump_db(engine.DB_PATH), self._fresh_dump())
+
+    def test_partial_pdf_page_image_loss_rebuilds_to_match_fresh(self) -> None:
+        import pymupdf
+
+        path = self.data / "two_pages.pdf"
+        doc = pymupdf.open()
+        p1 = doc.new_page()
+        p1.insert_text((72, 72), "First page text for partial thumbnail loss test.")
+        p2 = doc.new_page()
+        p2.insert_text((72, 72), "Second page text for partial thumbnail loss test.")
+        doc.save(path)
+        doc.close()
+
+        self._run_index()
+        engine._close_snapshot()
+        with duckdb.connect(str(engine.DB_PATH)) as db:
+            db.execute("DELETE FROM page_images WHERE page = 2")
+        _, out = self._run_index()
+        self.assertNotIn("catalog up to date", out)
+        self.assertEqual(self._dump_db(engine.DB_PATH), self._fresh_dump())
+
+    def test_dropped_non_embedding_columns_rebuild_to_match_fresh(self) -> None:
+        self._write_pdf("cols.pdf", "PDF text for column check.")
+        self._run_index()
+
+        engine._close_snapshot()
+        with duckdb.connect(str(engine.DB_PATH)) as db:
+            db.execute("ALTER TABLE chunks DROP COLUMN locator")
+        _, out1 = self._run_index()
+        self.assertNotIn("catalog up to date", out1)
+        self.assertEqual(self._dump_db(engine.DB_PATH), self._fresh_dump())
+
+        engine._close_snapshot()
+        with duckdb.connect(str(engine.DB_PATH)) as db:
+            db.execute("ALTER TABLE page_images DROP COLUMN chars")
+        _, out2 = self._run_index()
+        self.assertNotIn("catalog up to date", out2)
+        self.assertEqual(self._dump_db(engine.DB_PATH), self._fresh_dump())
