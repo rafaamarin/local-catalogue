@@ -290,3 +290,33 @@ question="¿Cuál es el precio vigente del filtro Harbor?"
 offnasa ask "$question"
 offnasa draft "$question"
 ```
+
+## Eval ES→EN
+
+`eval/es_en_v1.jsonl` mide la brecha entre preguntas en español y en inglés sobre los tres PDF de la NASA, que están en inglés. Son 42 parejas: `esen-NN-en` y `esen-NN-es` hacen la misma pregunta con la misma página gold. Todo es `dev`. Faltan los números 03, 05, 19, 27, 29 y 44: se quitaron porque se parecían demasiado a preguntas `heldout` publicadas.
+
+El `type` acaba en `anchor` o `no-anchor`. `no-anchor` significa sin nombres propios, siglas ni cifras; puede haber cognados (galaxia/galaxy) y nombres comunes traducidos (la Tierra/the Earth).
+
+`gold_pages` lista solo páginas que contienen la respuesta de referencia completa, y hit@k cuenta la primera que aparezca (esen-11: páginas 10 y 43). En esen-32, 42 y 48 la frase sigue en la página siguiente, pero la respuesta ya está entera en la primera, así que solo cuenta esa: añadir la siguiente daría por buena una página que no basta para responder.
+
+Con los PDF de la NASA en `data/raw/` e indexados como en [Evaluate retrieval](#evaluate-retrieval):
+
+```bash
+uv run python -m src.rag eval --set eval/es_en_v1.jsonl --split dev --k 5
+uv run python - <<'EOF'
+import json
+rows = json.load(open("eval/results/es_en_v1-dev-k5.json"))["queries"]
+for lang in ("en", "es"):
+    first = [99 if q["abstained"] else min([r for r in q["gold_page_ranks"] if r] or [99])
+             for q in rows if q["id"].endswith("-" + lang)]
+    hit = lambda k: sum(r <= k for r in first) / len(first)
+    print(lang, *(f"hit@{k}={hit(k):.4f}" for k in (1, 3, 5)), f"MRR={sum(1 / r for r in first if r <= 5) / len(first):.4f}")
+EOF
+```
+
+Medido con `google/embeddinggemma-2` en CPU (646 chunks):
+
+| | hit@1 | hit@3 | hit@5 | MRR |
+|---|---:|---:|---:|---:|
+| EN | 0.8571 | 0.9762 | 0.9762 | 0.9087 |
+| ES | 0.6905 | 0.8810 | 0.9286 | 0.7897 |
