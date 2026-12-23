@@ -6,11 +6,22 @@ import os
 from dataclasses import dataclass, fields
 
 DEFAULT_WRITER_URL = "http://127.0.0.1:8080/v1/chat/completions"
+_TRUE = {"1", "true", "yes", "on"}
+_FALSE = {"0", "false", "no", "off"}
 
 
 def writer_url() -> str:
     """OpenAI-compatible completion endpoint. `RAG_LLM_URL` overrides the default."""
     return os.environ.get("RAG_LLM_URL", DEFAULT_WRITER_URL)
+
+
+def _parse_bool(env: str, raw: str) -> bool:
+    value = raw.strip().lower()
+    if value in _TRUE:
+        return True
+    if value in _FALSE:
+        return False
+    raise ValueError(f"{env} must be a boolean (0/1, true/false).")
 
 
 @dataclass(frozen=True)
@@ -21,6 +32,7 @@ class Options:
     context_tokens: int = 32768
     max_tokens: int = 1500
     images: int = 0
+    verify_citations: bool = False
 
     @property
     def input_bytes(self) -> int:
@@ -54,7 +66,12 @@ def add_options(parser: argparse.ArgumentParser, *, search_only: bool = False) -
         flags = ["--" + name.replace("_", "-")]
         if name == "k":
             flags.append("-k")
-        parser.add_argument(*flags, type=int, help=f"{env} (generic default {field.default})")
+        if isinstance(field.default, bool):
+            default = "on" if field.default else "off"
+            parser.add_argument(*flags, action=argparse.BooleanOptionalAction, default=None,
+                                help=f"{env} (generic default {default})")
+        else:
+            parser.add_argument(*flags, type=int, help=f"{env} (generic default {field.default})")
 
 
 def options(args: argparse.Namespace) -> Options:
@@ -69,10 +86,13 @@ def options(args: argparse.Namespace) -> Options:
         if flag is not None:
             selected[field.name] = flag
         elif env in os.environ:
-            try:
-                selected[field.name] = int(os.environ[env])
-            except ValueError:
-                raise ValueError(f"{env} must be an integer.") from None
+            if isinstance(field.default, bool):
+                selected[field.name] = _parse_bool(env, os.environ[env])
+            else:
+                try:
+                    selected[field.name] = int(os.environ[env])
+                except ValueError:
+                    raise ValueError(f"{env} must be an integer.") from None
         else:
             selected[field.name] = getattr(defaults, field.name)
     return Options(**selected)

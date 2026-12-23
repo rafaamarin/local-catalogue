@@ -585,20 +585,23 @@ def embed_texts(texts: list[str], *, prompt_name: str,
 
 def passage_support(sentence: str, sources: list[str]) -> list[float]:
     """Best cosine between the sentence and any one- or two-sentence window of each source."""
-    query, = embed_texts([sentence], prompt_name=QUERY_PROMPT)
-    return [max((sum(a * b for a, b in zip(query, window)) for window in _window_vectors(source)),
+    identity = embedding_identity()
+    query, = embed_texts([sentence], prompt_name=QUERY_PROMPT, identity=identity)
+    return [max((sum(a * b for a, b in zip(query, window))
+                 for window in _window_vectors(identity, source)),
                 default=-1.0) for source in sources]
 
 
 @lru_cache(maxsize=32)
-def _window_vectors(source: str) -> list[list[float]]:
+def _window_vectors(identity: Embedder, source: str) -> list[list[float]]:
     from src.rag.draft import _sentences
 
     parts = _sentences(source)
     windows = parts + [f"{a} {b}" for a, b in zip(parts, parts[1:])]
     # Batches of 16 keep embed_texts from printing progress into the chat.
     return [vector for start in range(0, len(windows), 16)
-            for vector in embed_texts(windows[start:start + 16], prompt_name=DOCUMENT_PROMPT)]
+            for vector in embed_texts(windows[start:start + 16], prompt_name=DOCUMENT_PROMPT,
+                                      identity=identity)]
 
 
 def _query_cache_path() -> Path:

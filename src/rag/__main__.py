@@ -558,7 +558,15 @@ def _catalog_turn(
                     raise
                 notices = ("Writer rejected image input. Retried with text only.",)
                 raw = complete_chat(READING, prompt.user, limits=limits)
-            reply = guard_cited(plain(raw.text), readings, language, support=passage_support)
+            cleaned = plain(raw.text)
+            if limits.verify_citations:
+                try:
+                    reply = guard_cited(cleaned, readings, language, support=passage_support)
+                except Exception:
+                    notices += ("Citation support check unavailable; only figures were checked.",)
+                    reply = guard_cited(cleaned, readings, language)
+            else:
+                reply = guard_cited(cleaned, readings, language)
             if subject and prior and reply.kind in ("cited", "uncited", "mixed"):
                 def normalize(text):
                     return " ".join(re.sub(r"\[\d+\]", "", text).strip(" .").casefold().split())

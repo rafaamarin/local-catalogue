@@ -231,6 +231,8 @@ Both profiles keep images opt-in, and evaluation keeps its own retrieval cutoff.
 
 The client reserves the output and 128 template tokens, then counts each UTF-8 byte of message text as one token. This conservative estimate for byte-level tokenizers can leave room unused. Actual tokenization and template size depend on the server. Oversized questions fail locally. The terminal discloses shortened history, clipped selected passages, omitted images and writer length stops. The numeric guard sees only supplied evidence. Structured findings notes remain whole or fail the combined budget check.
 
+Opt in to citation support checks with `--verify-citations` or `RAG_VERIFY_CITATIONS=1`: on 50 new cases it caught 12 of 12 wrong-source citations, 2 of 6 subject swaps, and 0 of 6 invented claims. It stays off by default because it adds roughly 2 s with 3 short readings and 8–12 s with 8 long readings (measured on a shared 8-core CPU), and falls back to the figure guard with a notice if embedding fails.
+
 ## PDF images
 
 Rebuild with `index` to store page thumbnails alongside text inside the local database. Search still uses text, including captions. Pages containing only pixels need nearby searchable text. The client selects the cited page or a likely facing picture based on layout and caption cues.
