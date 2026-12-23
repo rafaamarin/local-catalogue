@@ -151,6 +151,58 @@ class SplitPageTest(unittest.TestCase):
         chunks = split_page(f"Results\n{body}", 1)
         self.assertEqual(chunks, [("p. 1 § Results", f"Results\n{body}")])
 
+    def test_consecutive_uppercase_cells_are_preserved_as_content(self) -> None:
+        text = "\n".join(
+            [
+                "Service classes",
+                "ORBIT",
+                "BAND",
+                "MODE",
+                "LEO",
+                "UHF",
+                "RELAY",
+                "HEO",
+                "VHF",
+                "BURST",
+            ]
+        )
+        chunks = split_page(text, 1)
+        self.assertEqual(len(chunks), 1)
+        self.assertEqual(chunks[0][0], "p. 1")
+        for cell in ("ORBIT", "BAND", "MODE", "LEO", "UHF", "RELAY", "HEO", "VHF", "BURST"):
+            self.assertIn(cell, chunks[0][1])
+
+    def test_short_uppercase_acronyms_do_not_split_as_headings(self) -> None:
+        text = "\n".join(["Overview", "LEO", "400 km altitude", "UHF", "300 MHz band"])
+        chunks = split_page(text, 3)
+        self.assertEqual([loc for loc, _ in chunks], ["p. 3"])
+        self.assertIn("LEO", chunks[0][1])
+        self.assertIn("UHF", chunks[0][1])
+
+    def test_real_uppercase_heading_still_starts_named_section(self) -> None:
+        text = "\n".join(
+            [
+                "Opening paragraph.",
+                "SPECIAL THANKS",
+                "We thank the mission operations team.",
+                "MORE INFORMATION",
+                "Visit the mission archive for details.",
+            ]
+        )
+        chunks = split_page(text, 15)
+        self.assertEqual(
+            [loc for loc, _ in chunks],
+            ["p. 15", "p. 15 § SPECIAL THANKS", "p. 15 § MORE INFORMATION"],
+        )
+        self.assertTrue(chunks[1][1].startswith("SPECIAL THANKS\n"))
+        self.assertTrue(chunks[2][1].startswith("MORE INFORMATION\n"))
+
+    def test_trailing_uppercase_code_at_eof_is_not_dropped(self) -> None:
+        text = "Final paragraph.\nNP-2019-07-2739-HQ"
+        chunks = split_page(text, 200)
+        joined = "\n".join(body for _, body in chunks)
+        self.assertIn("NP-2019-07-2739-HQ", joined)
+
 
 class ScopeTest(unittest.TestCase):
     def setUp(self) -> None:
