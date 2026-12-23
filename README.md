@@ -314,9 +314,14 @@ for lang in ("en", "es"):
 EOF
 ```
 
+La fusión multiplica el voto de BM25 por la parte de términos distintos de la pregunta que existen en el catálogo. Una pregunta en español sobre PDF en inglés solo comparte palabras sueltas («la», «gas», «2012»; cobertura mediana 0,28 en este eval), así que manda el ranking denso. Las preguntas en inglés de los evals NASA cubren entre 0,76 y 1,0 de sus términos: su voto baja algo, pero ninguna página gold cambia de puesto en estos sets. Las coincidencias exactas (identificadores, rutas, correos) conservan el voto entero.
+
+Límites: en un catálogo que mezcla español e inglés, una pregunta en español puede tener cobertura alta y entonces el ajuste apenas actúa. Una pregunta en inglés con jerga o erratas ausentes del catálogo también pierde voto BM25.
+
 Medido con `google/embeddinggemma-2` en CPU (646 chunks):
 
 | | hit@1 | hit@3 | hit@5 | MRR |
 |---|---:|---:|---:|---:|
 | EN | 0.8571 | 0.9762 | 0.9762 | 0.9087 |
-| ES | 0.6905 | 0.8810 | 0.9286 | 0.7897 |
+| ES | 0.8333 | 0.8571 | 0.9524 | 0.8655 |
+| ES con voto BM25 fijo (antes) | 0.6905 | 0.8810 | 0.9286 | 0.7897 |

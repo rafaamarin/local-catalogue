@@ -1200,7 +1200,8 @@ def name_phrases(question: str) -> list[str]:
 
 
 def _bm25_hits(con: duckdb.DuckDBPyConnection, question: str,
-               vector: list[float], depth: int) -> list[Hit]:
+               vector: list[float], depth: int) -> tuple[list[Hit], float]:
+    """Return the BM25 ranking and the share of query terms the catalog contains."""
     current = _pinned.get()
     snapshot = current.snapshot if current else _snapshot
     assert snapshot is not None
@@ -1215,7 +1216,7 @@ def _bm25_hits(con: duckdb.DuckDBPyConnection, question: str,
         [vector, ids],
     ).fetchall()
     matches = {hit.chunk_id: hit for hit in hits_from_rows(rows)}
-    return [matches[key] for key in ids]
+    return [matches[key] for key in ids], snapshot.lexicon.coverage(question)
 
 
 _RATIO = re.compile(r"\b(?:fraction|ratio|proportion|porcentaje|proporción)\b", re.I)
@@ -1298,14 +1299,17 @@ def retrieve(question: str, k: int = 8) -> list[Hit]:
             reading.identity = require_current_index(reading.manifest)
         vector = cached_query_vector(question, identity=reading.identity)
         dense = semantic_hits(con, vector, depth)
-        lexical = _bm25_hits(con, question, vector, depth)
+        lexical, coverage = _bm25_hits(con, question, vector, depth)
         # Retain exact identifiers, paths and addresses even when punctuation
         # separates their terms in the lexical index.
         required, wants_email = query_needles(question)
         exact = lexical_hits(con, vector, required, wants_email, k)
         ordered = {hit.chunk_id: hit for hit in exact}
         ordered.update((hit.chunk_id, hit) for hit in lexical)
-    candidates = fuse(dense, list(ordered.values()), max(k, 3))
+    # Terms the catalog lacks (another language, typos, jargon) dilute the BM25
+    # vote by the share of terms it knows.
+    candidates = fuse(dense, list(ordered.values()), max(k, 3), coverage,
+                      frozenset(hit.chunk_id for hit in exact))
     # Break close rank ties with complete names, preserving the rest of the order.
     phrases = [phrase.casefold() for phrase in name_phrases(question)]
     if phrases:

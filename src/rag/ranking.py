@@ -61,26 +61,36 @@ class BM25:
                 scores[key] += value
         return sorted(scores, key=lambda k: (-scores[k], k))[:limit]
 
+    def coverage(self, text: str) -> float:
+        """Share of the distinct query terms that occur anywhere in the catalog."""
+        words = set(terms(text))
+        return sum(word in self.postings for word in words) / len(words) if words else 0.0
+
 
 def page_key(hit: Hit) -> tuple[str, str]:
     match = re.match(r"^(?:p\. |page:)(\d+)", hit.locator) if hit.modality == "pdf" else None
     return hit.source_path, match[1] if match else hit.chunk_id
 
 
-def fuse(dense: list[Hit], lexical: list[Hit], limit: int) -> list[Hit]:
-    """RRF over distinct pages. Pick a representative chunk with chunk-level RRF."""
+def fuse(dense: list[Hit], lexical: list[Hit], limit: int, weight: float = 1.0,
+         pinned: frozenset[str] = frozenset()) -> list[Hit]:
+    """RRF over distinct pages. Pick a representative chunk with chunk-level RRF.
+
+    Lexical votes count weight, except pinned chunks (exact matches), which count fully.
+    """
     scores = defaultdict(float)
     chunks = defaultdict(float)
     by_id = {}
-    for ranking in (dense, lexical):
+    for ranking, share in ((dense, 1.0), (lexical, weight)):
         seen = set()
         for i, hit in enumerate(ranking, 1):
+            vote = 1.0 if hit.chunk_id in pinned else share
             key = page_key(hit)
             by_id[hit.chunk_id] = hit
-            chunks[hit.chunk_id] += 1 / (5 + i)
+            chunks[hit.chunk_id] += vote / (5 + i)
             if key not in seen:
                 seen.add(key)
-                scores[key] += 1 / (5 + len(seen))
+                scores[key] += vote / (5 + len(seen))
     best = {}
     for hit in by_id.values():
         key = page_key(hit)
