@@ -939,15 +939,30 @@ def _validate_staged(path: Path, manifest: dict) -> None:
     with duckdb.connect(str(path), read_only=True) as db:
         if read_manifest(db) != manifest:
             raise RuntimeError("Staged catalog metadata differs from the build.")
-        count, invalid, minimum = db.execute(f"""
+        db.execute("SELECT chunk_id, source_path, modality, locator, chunk_text FROM chunks LIMIT 1").fetchone()
+        count, invalid = db.execute(f"""
             SELECT count(*), count(*) FILTER (
-                WHERE array_length(embedding) <> {EMBED_DIM}
-                   OR list_count(list_filter(embedding, lambda v: v IS NULL OR NOT isfinite(v))) > 0),
-                min(array_cosine_similarity(embedding, embedding)) FROM chunks
+                WHERE embedding IS NULL
+                   OR array_length(embedding) <> {EMBED_DIM}
+                   OR list_count(list_filter(embedding, lambda v: v IS NULL OR NOT isfinite(v) OR abs(v) > 3.4e38)) > 0
+                   OR NOT COALESCE(array_cosine_similarity(embedding, embedding) BETWEEN 0.99 AND 1.01, FALSE)
+            ) FROM chunks
         """).fetchone()
-        if count != manifest["chunk_count"] or invalid or not 0.99 <= float(minimum or 0) <= 1.01:
+        if count != manifest["chunk_count"] or count <= 0 or invalid:
             raise RuntimeError("Staged catalog failed its vector integrity check.")
-        db.execute("SELECT length(hex(jpeg)) FROM page_images LIMIT 1").fetchone()
+        db.execute("SELECT source_path, page, length(hex(jpeg)), image_area, chars FROM page_images LIMIT 1").fetchone()
+        missing_pdf_pages = db.execute("""
+            SELECT count(*) FROM (
+                SELECT DISTINCT source_path, CAST(regexp_extract(locator, '^p\.\s*(\d+)', 1) AS INTEGER) AS page
+                FROM chunks
+                WHERE modality = 'pdf' AND regexp_matches(locator, '^p\.\s*(\d+)')
+                EXCEPT
+                SELECT source_path, page FROM page_images
+                WHERE jpeg IS NOT NULL AND octet_length(jpeg) > 0
+            )
+        """).fetchone()[0]
+        if missing_pdf_pages:
+            raise RuntimeError("Staged catalog is missing PDF page images.")
 
 
 def _preserve_damaged() -> None:
@@ -965,16 +980,93 @@ def _preserve_damaged() -> None:
     wal.unlink(missing_ok=True)
 
 
-def index_catalog(rebuild: bool = True, data_dir: Path | None = None) -> dict[str, object]:
+def _can_reuse_vectors(manifest: dict | None, identity: Embedder) -> bool:
+    return (
+        manifest is not None
+        and manifest.get("schema_version") == INDEX_SCHEMA
+        and manifest.get("model_name") == embedding_model()
+        and manifest.get("embedding_dim") == EMBED_DIM
+        and manifest.get("embedding_key") == identity.key
+        and manifest.get("embedding_revision") == identity.revision
+    )
+
+
+def _load_reusable_vectors(manifest: dict | None, identity: Embedder) -> dict[str, list[float]]:
+    if not DB_PATH.exists() or not _can_reuse_vectors(manifest, identity):
+        return {}
+    try:
+        with duckdb.connect(str(DB_PATH), read_only=True) as db:
+            rows = db.execute(f"""
+                SELECT chunk_text, embedding FROM chunks
+                WHERE array_length(embedding) = {EMBED_DIM}
+                  AND list_count(list_filter(embedding, lambda v: v IS NULL OR NOT isfinite(v))) = 0
+                  AND array_cosine_similarity(embedding, embedding) BETWEEN 0.99 AND 1.01
+            """).fetchall()
+    except (duckdb.Error, ValueError, TypeError):
+        return {}
+    reusable: dict[str, list[float]] = {}
+    for text, vector in rows:
+        if not isinstance(text, str):
+            continue
+        values = [float(v) for v in vector]
+        if len(values) == EMBED_DIM and all(math.isfinite(v) and abs(v) <= 3.4e38 for v in values):
+            reusable[text] = values
+    return reusable
+
+
+def _is_catalog_current(manifest: dict, data_dir: Path, inputs: dict[str, str]) -> bool:
+    expected_model = embedding_model()
+    expected_dir = rel_path(data_dir)
+    try:
+        count = manifest.get("chunk_count")
+        if not (
+            manifest.get("schema_version") == INDEX_SCHEMA
+            and manifest.get("model_name") == expected_model
+            and manifest.get("embedding_dim") == EMBED_DIM
+            and manifest.get("chunker_version") == CHUNKER_VERSION
+            and manifest.get("render_version") == RENDER_VERSION
+            and manifest.get("data_dir") == expected_dir
+            and manifest.get("layout") == "blocks"
+            and manifest.get("page_images")
+            and isinstance(count, int)
+            and not isinstance(count, bool)
+            and count > 0
+            and manifest.get("snapshot_id") == _snapshot_id(manifest)
+            and manifest.get("inputs") == inputs
+        ):
+            return False
+        _validate_staged(DB_PATH, manifest)
+    except (RuntimeError, duckdb.Error, ValueError, TypeError, KeyError):
+        return False
+    identity = embedding_identity(download=True)
+    return (
+        manifest.get("embedding_key") == identity.key
+        and manifest.get("embedding_revision") == identity.revision
+    )
+
+
+def index_catalog(
+    rebuild: bool = True,
+    data_dir: Path | None = None,
+    *,
+    force: bool = False,
+) -> dict[str, object]:
+    if force and not rebuild:
+        raise ValueError("force=True requires rebuild=True.")
     DB_PATH.parent.mkdir(parents=True, exist_ok=True)
     try:
         with FileLock(DB_PATH.parent / ".publish.lock", timeout=5):
-            return _index_catalog(rebuild, data_dir)
+            return _index_catalog(rebuild, data_dir, force=force)
     except Timeout:
         raise RuntimeError("Another catalog build is in progress. Retry when it finishes.") from None
 
 
-def _index_catalog(rebuild: bool, data_dir: Path | None) -> dict[str, object]:
+def _index_catalog(
+    rebuild: bool,
+    data_dir: Path | None,
+    *,
+    force: bool = False,
+) -> dict[str, object]:
     damaged = False
     manifest = None
     if DB_PATH.exists():
@@ -988,22 +1080,38 @@ def _index_catalog(rebuild: bool, data_dir: Path | None) -> dict[str, object]:
         raise RuntimeError("Unsupported catalog schema. Use a compatible catalog version.")
     if not rebuild and manifest is not None:
         require_current_index(manifest)
-        data_dir = data_dir or ROOT / manifest.get("data_dir", "data")
-        if (manifest["chunk_count"] == stored_chunk_count() > 0
-                and manifest.get("layout") == "blocks" and manifest.get("page_images")
-                and manifest.get("inputs") == input_fingerprints(data_dir)):
-            return manifest
-    data_dir = data_dir or (ROOT / manifest["data_dir"] if manifest and manifest.get("data_dir") else DATA_DIR)
+    data_dir = data_dir or (
+        ROOT / manifest["data_dir"]
+        if manifest and isinstance(manifest.get("data_dir"), str) and manifest["data_dir"]
+        else DATA_DIR
+    )
     inputs = input_fingerprints(data_dir)
+    if not force and manifest is not None and _is_catalog_current(manifest, data_dir, inputs):
+        print(f"catalog up to date: reused {manifest['chunk_count']}, computed 0")
+        return manifest
     chunks, indexed, skipped, empty_pages = collect_chunks(data_dir)
     if not chunks:
         raise RuntimeError(f"no chunks produced from {data_dir}")
     identity = embedding_identity(download=True)
-    print(f"embedding {len(chunks)} chunks with {embedding_model()}")
-    vectors = embed_texts(
-        [chunk.chunk_text for chunk in chunks],
-        prompt_name=DOCUMENT_PROMPT, identity=identity,
-    )
+    reusable = {} if (force or damaged) else _load_reusable_vectors(manifest, identity)
+    missing_texts = list(dict.fromkeys(
+        chunk.chunk_text for chunk in chunks if chunk.chunk_text not in reusable
+    ))
+    reused_count = sum(1 for chunk in chunks if chunk.chunk_text in reusable)
+    computed_count = len(missing_texts)
+    print(f"embeddings: reused {reused_count}, computed {computed_count} with {embedding_model()}")
+    if missing_texts:
+        computed_vectors = embed_texts(
+            missing_texts,
+            prompt_name=DOCUMENT_PROMPT,
+            identity=identity,
+        )
+        if len(computed_vectors) != len(missing_texts):
+            raise ValueError(
+                f"embed_texts returned {len(computed_vectors)} vectors for {len(missing_texts)} chunks"
+            )
+        reusable.update(zip(missing_texts, computed_vectors, strict=True))
+    vectors = [reusable[chunk.chunk_text] for chunk in chunks]
     counts: dict[str, int] = {}
     for item in indexed:
         modality = str(item["modality"])

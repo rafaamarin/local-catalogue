@@ -211,7 +211,7 @@ When `RAG_LLM_MODEL` is unset, the client reads `GET /v1/models`. One id marked 
 4. Read. The agent reads the selected pages and neighbors. A comparison can trigger up to two additional searches for missing evidence. It stops on coverage or after three searches and sends the fitted passages to the writer once.
 5. Write. The configured server receives the evidence. A number guard checks figures against the cited passages.
 
-Rebuild the index when files or the embedding model change. Each rebuild validates the staged database and checks the input hashes before replacing the live database. Its embedded manifest is authoritative. The JSON copy is for inspection.
+Re-run `index` when files or the embedding model change. It skips work when nothing changed and reuses embeddings for unchanged chunks when files change; pass `--rebuild` to recompute all embeddings from scratch. Each build validates the staged database and checks the input hashes before replacing the live database. Its embedded manifest is authoritative. The JSON copy is for inspection.
 
 ## Runtime budgets
 
@@ -259,6 +259,10 @@ uv run python -m src.rag eval --set eval/nasa_hard_v1.jsonl --split dev --k 5
 ```
 
 The defaults are `eval/nasa_v1.jsonl`, `dev`, and a cutoff of five. Use `--label` to name the local report under `eval/results/`. That folder is gitignored. The CLI always reports hit@1, hit@3 and hit@5. It also reports hit rate, mean reciprocal rank, mean page recall and the share of questions with all gold pages retrieved at the requested cutoff. Use `--split heldout` or `--split all` only for frozen comparisons. Published question files are pinned by hash in `tests/test_agent_contract.py`.
+
+Published baseline figures from [PR #1](https://github.com/rafaamarin/local-catalogue/pull/1) (verified at commit `0ff1138`, merged as `244b14d`, with `RAG_EMBED_MODEL=google/embeddinggemma-2 HF_HUB_OFFLINE=1 PYTHONHASHSEED=42 OMP_NUM_THREADS=8` and `python -m src.rag eval --set <set> --split <split> --k 5`):
+- `nasa_v1`: dev Hit@1 95.00% / Hit@3 100% / Hit@5 100% / MRR 0.9750; heldout Hit@1 95.00% / Hit@3 100% / Hit@5 100% / MRR 0.9708.
+- `nasa_hard_v1`: dev Hit@1 80.65% / Hit@3 93.55% / Hit@5 96.77% / MRR 0.8790; heldout Hit@1 87.10% / Hit@3 93.55% / Hit@5 93.55% / MRR 0.9032.
 
 ### Abstention and follow-ups
 

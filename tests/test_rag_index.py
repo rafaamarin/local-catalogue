@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import os
 import subprocess
@@ -10,6 +11,7 @@ import sys
 import tempfile
 import threading
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
@@ -77,8 +79,16 @@ class StaleIndexTest(unittest.TestCase):
                     "text",
                     "p. 1",
                     "the figure was 17 percent",
-                    [0.0] * dim,
+                    [1.0] + [0.0] * (dim - 1),
                 ],
+            )
+            con.execute(
+                """
+                CREATE TABLE page_images (
+                    source_path VARCHAR, page INTEGER, jpeg BLOB, image_area DOUBLE, chars INTEGER,
+                    PRIMARY KEY (source_path, page)
+                )
+                """
             )
         finally:
             con.close()
@@ -296,7 +306,6 @@ class ReliabilityTest(unittest.TestCase):
         self.assertIsNotNone(live_reference(ref, old.snapshot_id, engine.ROOT))
         neighbor = self.data / "other.txt"
         neighbor.write_text("Unrelated new source")
-        self.embed.return_value = [[0.25] * EMBED_DIM] * 2
         index_catalog(data_dir=self.data)
         self.assertIsNotNone(live_reference(ref, old.snapshot_id, engine.ROOT))
         self.file.write_text("The wheel now turns the entire generator.")
@@ -568,3 +577,397 @@ assert "torch" not in sys.modules
             index_catalog(data_dir=self.data)
         self.assertEqual(engine.read_manifest(), first)
         self.assertIn("one", engine.file_chunks(engine.rel_path(self.file))[0].chunk_text)
+
+
+class IncrementalIndexingTests(unittest.TestCase):
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory(dir=engine.ROOT)
+        self.addCleanup(tmp.cleanup)
+        self.addCleanup(engine._close_snapshot)
+        self.root = Path(tmp.name)
+        self.data = self.root / "corpus"
+        self.data.mkdir()
+        self.a = self.data / "alpha.txt"
+        self.b = self.data / "beta.txt"
+        self.a.write_text("alpha initial content")
+        self.b.write_text("beta initial content")
+        self.enterContext(patch.multiple(
+            engine,
+            DB_PATH=self.root / "db.duckdb",
+            MANIFEST_PATH=self.root / "manifest.json",
+            INDEX_DIR=self.root,
+        ))
+        self.model_dir = self.root / "model"
+        self.model_dir.mkdir()
+        self.weights = self.model_dir / "model.safetensors"
+        self.weights.write_text("weights v1")
+        self.enterContext(patch.dict(os.environ, RAG_EMBED_MODEL=str(self.model_dir)))
+        self.calls: list[list[str]] = []
+
+        def fake_embed(texts: list[str], *, prompt_name: str, identity=None) -> list[list[float]]:
+            self.calls.append(list(texts))
+            vectors = []
+            for text in texts:
+                digest = hashlib.sha256(text.encode()).digest()
+                raw = [((digest[i % len(digest)] / 255.0) + 0.1) for i in range(EMBED_DIM)]
+                norm = sum(v * v for v in raw) ** 0.5
+                vectors.append([v / norm for v in raw])
+            return vectors
+
+        self.embed = self.enterContext(patch.object(engine, "embed_texts", side_effect=fake_embed))
+
+    def _run_index(self, **kwargs) -> tuple[dict[str, object], str]:
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            manifest = index_catalog(data_dir=self.data, **kwargs)
+        return manifest, buf.getvalue()
+
+    def test_edit_one_file_reuses_unchanged_and_embeds_only_edited(self) -> None:
+        _, out1 = self._run_index()
+        self.assertIn("reused 0, computed 2", out1)
+        self.assertEqual(len(self.calls), 1)
+        self.assertEqual(len(self.calls[0]), 2)
+
+        self.a.write_text("alpha updated content")
+        _, out2 = self._run_index()
+        self.assertIn("reused 1, computed 1", out2)
+        self.assertEqual(len(self.calls), 2)
+        self.assertEqual(len(self.calls[1]), 1)
+        self.assertIn("alpha updated content", self.calls[1][0])
+        self.assertIn("alpha updated content", engine.file_chunks(engine.rel_path(self.a))[0].chunk_text)
+        self.assertIn("beta initial content", engine.file_chunks(engine.rel_path(self.b))[0].chunk_text)
+
+    def test_add_file_embeds_only_new_chunk(self) -> None:
+        self._run_index()
+        gamma = self.data / "gamma.txt"
+        gamma.write_text("gamma new content")
+        manifest, out = self._run_index()
+        self.assertEqual(manifest["chunk_count"], 3)
+        self.assertIn("reused 2, computed 1", out)
+        self.assertEqual(len(self.calls), 2)
+        self.assertEqual(len(self.calls[1]), 1)
+        self.assertIn("gamma new content", self.calls[1][0])
+
+    def test_delete_file_skips_embedder_and_removes_deleted_chunks(self) -> None:
+        self._run_index()
+        self.b.unlink()
+        manifest, out = self._run_index()
+        self.assertEqual(manifest["chunk_count"], 1)
+        self.assertIn("reused 1, computed 0", out)
+        self.assertEqual(len(self.calls), 1, "delete-only reindex must not call embed_texts")
+        self.assertEqual(engine.file_chunks(engine.rel_path(self.b)), [])
+        self.assertEqual(len(engine.file_chunks(engine.rel_path(self.a))), 1)
+
+    def test_rename_recomputes_renamed_path_and_reuses_unchanged(self) -> None:
+        self._run_index()
+        old_rel = engine.rel_path(self.b)
+        renamed = self.data / "beta_renamed.txt"
+        self.b.rename(renamed)
+        manifest, out = self._run_index()
+        self.assertEqual(manifest["chunk_count"], 2)
+        self.assertIn("reused 1, computed 1", out)
+        self.assertEqual(len(self.calls), 2)
+        self.assertEqual(len(self.calls[1]), 1)
+        self.assertIn("beta_renamed.txt", self.calls[1][0])
+        self.assertEqual(engine.file_chunks(old_rel), [])
+        self.assertEqual(len(engine.file_chunks(engine.rel_path(renamed))), 1)
+
+    def test_nothing_changed_skips_collect_and_embedder(self) -> None:
+        first, _ = self._run_index()
+        with patch.object(engine, "collect_chunks", side_effect=AssertionError("should not collect")):
+            second, out = self._run_index()
+        self.assertEqual(second["snapshot_id"], first["snapshot_id"])
+        self.assertIn("reused 2, computed 0", out)
+        self.assertEqual(len(self.calls), 1)
+
+    def test_force_and_cli_rebuild_recompute_all_chunks(self) -> None:
+        self._run_index()
+        _, out = self._run_index(force=True)
+        self.assertIn("reused 0, computed 2", out)
+        self.assertEqual(len(self.calls), 2)
+        self.assertEqual(len(self.calls[1]), 2)
+
+        from src.rag.__main__ import main
+
+        with patch.object(sys, "argv", ["python -m src.rag", "index", "--data", str(self.data), "--rebuild"]):
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                main()
+        self.assertIn("reused 0, computed 2", buf.getvalue())
+        self.assertEqual(len(self.calls), 3)
+        self.assertEqual(len(self.calls[2]), 2)
+
+    def test_model_revision_prefix_and_old_schema_recompute_all(self) -> None:
+        self._run_index()
+
+        # 1. Model revision change (same model path, different weights)
+        self.weights.write_text("weights v2")
+        _, out_rev = self._run_index()
+        self.assertIn("reused 0, computed 2", out_rev)
+        self.assertEqual(len(self.calls[-1]), 2)
+
+        # 2. Different model path
+        other_model = self.root / "model2"
+        other_model.mkdir()
+        (other_model / "model.safetensors").write_text("weights v2")
+        with patch.dict(os.environ, RAG_EMBED_MODEL=str(other_model)):
+            _, out_model = self._run_index()
+        self.assertIn("reused 0, computed 2", out_model)
+        self.assertEqual(len(self.calls[-1]), 2)
+
+        # 3. Document prefix change
+        with patch.dict(engine.EMBED_PREFIXES, {engine.DOCUMENT_PROMPT: "doc: "}):
+            _, out_prefix = self._run_index()
+        self.assertIn("reused 0, computed 2", out_prefix)
+        self.assertEqual(len(self.calls[-1]), 2)
+
+        # 4. Old schema_version = 0
+        manifest = engine.read_manifest()
+        manifest["schema_version"] = 0
+        engine._close_snapshot()
+        with duckdb.connect(str(engine.DB_PATH)) as db:
+            db.execute("UPDATE catalog_metadata SET payload = ?", [json.dumps(manifest)])
+        _, out_schema = self._run_index()
+        self.assertIn("reused 0, computed 2", out_schema)
+        self.assertEqual(len(self.calls[-1]), 2)
+
+    def test_damaged_catalog_and_corrupt_chunks_table_recompute_all(self) -> None:
+        self._run_index()
+        engine._close_snapshot()
+
+        # 1. Corrupt DuckDB file
+        engine.DB_PATH.write_bytes(b"not a duckdb database")
+        _, out_damaged = self._run_index()
+        self.assertIn("reused 0, computed 2", out_damaged)
+        self.assertEqual(len(self.calls[-1]), 2)
+
+        # 2. Valid manifest but missing chunks table
+        engine._close_snapshot()
+        with duckdb.connect(str(engine.DB_PATH)) as db:
+            db.execute("DROP TABLE chunks")
+        _, out_missing_table = self._run_index()
+        self.assertIn("reused 0, computed 2", out_missing_table)
+        self.assertEqual(len(self.calls[-1]), 2)
+
+    def test_duplicate_chunk_text_deduplicates_and_reuses(self) -> None:
+        dup1 = engine.Chunk("id1", "a.txt", "text", "lines:1-1", "identical chunk text")
+        dup2 = engine.Chunk("id2", "b.txt", "text", "lines:1-1", "identical chunk text")
+        extra = engine.Chunk("id3", "c.txt", "text", "lines:1-1", "distinct chunk text")
+
+        with patch.object(engine, "collect_chunks", return_value=([dup1, dup2], [], [], [])):
+            manifest1, out1 = self._run_index()
+        self.assertEqual(manifest1["chunk_count"], 2)
+        self.assertIn("reused 0, computed 1", out1)
+        self.assertEqual(len(self.calls), 1)
+        self.assertEqual(self.calls[0], ["identical chunk text"])
+
+        self.a.write_text("trigger input change")
+        with patch.object(engine, "collect_chunks", return_value=([dup1, dup2, extra], [], [], [])):
+            manifest2, out2 = self._run_index()
+        self.assertEqual(manifest2["chunk_count"], 3)
+        self.assertIn("reused 2, computed 1", out2)
+        self.assertEqual(len(self.calls), 2)
+        self.assertEqual(self.calls[1], ["distinct chunk text"])
+
+    def _dump_db(self, db_path: Path) -> dict[str, object]:
+        with duckdb.connect(str(db_path), read_only=True) as db:
+            manifest = engine.read_manifest(db)
+            chunks = db.execute(
+                "SELECT chunk_id, source_path, modality, locator, chunk_text, embedding "
+                "FROM chunks ORDER BY chunk_id"
+            ).fetchall()
+            images = db.execute(
+                "SELECT source_path, page, jpeg, image_area, chars "
+                "FROM page_images ORDER BY source_path, page"
+            ).fetchall()
+        manifest = dict(manifest)
+        manifest.pop("vector_db_path", None)
+        return {
+            "manifest": manifest,
+            "chunks": [(*row[:5], [round(float(v), 6) for v in row[5]]) for row in chunks],
+            "page_images": [(r[0], r[1], bytes(r[2]), round(float(r[3]), 6), r[4]) for r in images],
+        }
+
+    def _fresh_dump(self) -> dict[str, object]:
+        fresh_db = self.root / "fresh.duckdb"
+        fresh_manifest = self.root / "fresh_manifest.json"
+        with patch.multiple(engine, DB_PATH=fresh_db, MANIFEST_PATH=fresh_manifest):
+            self._run_index(force=True)
+        return self._dump_db(fresh_db)
+
+    def _write_pdf(self, name: str, text: str | None) -> Path:
+        import pymupdf
+
+        path = self.data / name
+        doc = pymupdf.open()
+        page = doc.new_page()
+        if text:
+            page.insert_text((72, 72), text)
+        doc.save(path)
+        doc.close()
+        return path
+
+    def test_broken_chunks_view_rebuilds_to_match_fresh(self) -> None:
+        self._run_index()
+        engine._close_snapshot()
+        with duckdb.connect(str(engine.DB_PATH)) as db:
+            db.execute("DROP TABLE chunks")
+            db.execute("CREATE TABLE _missing_table (x INT)")
+            db.execute("CREATE VIEW chunks AS SELECT * FROM _missing_table")
+            db.execute("DROP TABLE _missing_table")
+        _, out = self._run_index()
+        self.assertNotIn("catalog up to date", out)
+        self.assertIn("reused 0, computed 2", out)
+        self.assertEqual(self._dump_db(engine.DB_PATH), self._fresh_dump())
+
+    def test_manifest_missing_embedding_key_rebuilds_to_match_fresh(self) -> None:
+        self._run_index()
+        manifest = engine.read_manifest()
+        manifest.pop("embedding_key")
+        engine._close_snapshot()
+        with duckdb.connect(str(engine.DB_PATH)) as db:
+            db.execute("UPDATE catalog_metadata SET payload = ?", [json.dumps(manifest)])
+        _, out = self._run_index()
+        self.assertNotIn("catalog up to date", out)
+        self.assertIn("reused 0, computed 2", out)
+        self.assertEqual(self._dump_db(engine.DB_PATH), self._fresh_dump())
+
+    def test_manifest_missing_inputs_rebuilds_to_match_fresh(self) -> None:
+        self._run_index()
+        manifest = engine.read_manifest()
+        manifest.pop("inputs")
+        engine._close_snapshot()
+        with duckdb.connect(str(engine.DB_PATH)) as db:
+            db.execute("UPDATE catalog_metadata SET payload = ?", [json.dumps(manifest)])
+        _, out = self._run_index()
+        self.assertNotIn("catalog up to date", out)
+        self.assertEqual(self._dump_db(engine.DB_PATH), self._fresh_dump())
+
+    def test_nan_vector_with_unchanged_files_rebuilds_without_reusing_nan(self) -> None:
+        self._run_index()
+        engine._close_snapshot()
+        nan_vec = [float("nan")] * EMBED_DIM
+        with duckdb.connect(str(engine.DB_PATH)) as db:
+            bad_id = db.execute("SELECT chunk_id FROM chunks ORDER BY chunk_id LIMIT 1").fetchone()[0]
+            db.execute("UPDATE chunks SET embedding = ? WHERE chunk_id = ?", [nan_vec, bad_id])
+        _, out = self._run_index()
+        self.assertNotIn("catalog up to date", out)
+        self.assertIn("reused 1, computed 1", out)
+        self.assertEqual(self._dump_db(engine.DB_PATH), self._fresh_dump())
+
+    def test_dropped_embedding_column_with_unchanged_files_rebuilds_to_match_fresh(self) -> None:
+        self._run_index()
+        engine._close_snapshot()
+        with duckdb.connect(str(engine.DB_PATH)) as db:
+            db.execute("ALTER TABLE chunks DROP COLUMN embedding")
+        _, out = self._run_index()
+        self.assertNotIn("catalog up to date", out)
+        self.assertIn("reused 0, computed 2", out)
+        self.assertEqual(self._dump_db(engine.DB_PATH), self._fresh_dump())
+
+    def test_emptied_page_images_with_pdf_rebuilds_to_match_fresh(self) -> None:
+        self._write_pdf("doc.pdf", "Sample indexed PDF text for thumbnail check.")
+        self._run_index()
+        engine._close_snapshot()
+        with duckdb.connect(str(engine.DB_PATH)) as db:
+            db.execute("DELETE FROM page_images")
+        _, out = self._run_index()
+        self.assertNotIn("catalog up to date", out)
+        self.assertEqual(self._dump_db(engine.DB_PATH), self._fresh_dump())
+
+    def test_dropped_page_images_with_pdf_rebuilds_to_match_fresh(self) -> None:
+        self._write_pdf("doc.pdf", "Sample indexed PDF text for dropped table check.")
+        self._run_index()
+        engine._close_snapshot()
+        with duckdb.connect(str(engine.DB_PATH)) as db:
+            db.execute("DROP TABLE page_images")
+        _, out = self._run_index()
+        self.assertNotIn("catalog up to date", out)
+        self.assertEqual(self._dump_db(engine.DB_PATH), self._fresh_dump())
+
+    def test_unextractable_pdf_without_page_images_stays_up_to_date(self) -> None:
+        self._write_pdf("blank.pdf", None)
+        first, _ = self._run_index()
+        with patch.object(engine, "collect_chunks", side_effect=AssertionError("should not collect")):
+            second, out = self._run_index()
+        self.assertEqual(second["snapshot_id"], first["snapshot_id"])
+        self.assertIn("catalog up to date: reused 2, computed 0", out)
+
+    def test_force_with_rebuild_false_is_rejected(self) -> None:
+        with self.assertRaises(ValueError):
+            self._run_index(rebuild=False, force=True)
+
+    def test_zero_vector_alongside_healthy_row_rebuilds_to_match_fresh(self) -> None:
+        self._run_index()
+        engine._close_snapshot()
+        zero_vec = [0.0] * EMBED_DIM
+        with duckdb.connect(str(engine.DB_PATH)) as db:
+            bad_id = db.execute("SELECT chunk_id FROM chunks ORDER BY chunk_id LIMIT 1").fetchone()[0]
+            db.execute("UPDATE chunks SET embedding = ? WHERE chunk_id = ?", [zero_vec, bad_id])
+        _, out = self._run_index()
+        self.assertNotIn("catalog up to date", out)
+        self.assertIn("reused 1, computed 1", out)
+        self.assertEqual(self._dump_db(engine.DB_PATH), self._fresh_dump())
+
+    def test_double_overflow_vector_is_not_reused_and_rebuilds_cleanly(self) -> None:
+        self._run_index()
+        engine._close_snapshot()
+        with duckdb.connect(str(engine.DB_PATH)) as db:
+            row = db.execute("SELECT chunk_id, source_path, modality, locator, chunk_text FROM chunks ORDER BY chunk_id LIMIT 1").fetchone()
+            db.execute("DROP TABLE chunks")
+            db.execute(
+                f"""
+                CREATE TABLE chunks (
+                    chunk_id VARCHAR PRIMARY KEY,
+                    source_path VARCHAR NOT NULL,
+                    modality VARCHAR NOT NULL,
+                    locator VARCHAR NOT NULL,
+                    chunk_text VARCHAR NOT NULL,
+                    embedding DOUBLE[{EMBED_DIM}]
+                )
+                """
+            )
+            db.execute("INSERT INTO chunks VALUES (?, ?, ?, ?, ?, ?)", [*row, [1e100] + [0.0] * (EMBED_DIM - 1)])
+        self.b.write_text("beta edited to trigger rebuild")
+        _, out = self._run_index()
+        self.assertNotIn("catalog up to date", out)
+        self.assertIn("reused 0, computed 2", out)
+        self.assertEqual(self._dump_db(engine.DB_PATH), self._fresh_dump())
+
+    def test_partial_pdf_page_image_loss_rebuilds_to_match_fresh(self) -> None:
+        import pymupdf
+
+        path = self.data / "two_pages.pdf"
+        doc = pymupdf.open()
+        p1 = doc.new_page()
+        p1.insert_text((72, 72), "First page text for partial thumbnail loss test.")
+        p2 = doc.new_page()
+        p2.insert_text((72, 72), "Second page text for partial thumbnail loss test.")
+        doc.save(path)
+        doc.close()
+
+        self._run_index()
+        engine._close_snapshot()
+        with duckdb.connect(str(engine.DB_PATH)) as db:
+            db.execute("DELETE FROM page_images WHERE page = 2")
+        _, out = self._run_index()
+        self.assertNotIn("catalog up to date", out)
+        self.assertEqual(self._dump_db(engine.DB_PATH), self._fresh_dump())
+
+    def test_dropped_non_embedding_columns_rebuild_to_match_fresh(self) -> None:
+        self._write_pdf("cols.pdf", "PDF text for column check.")
+        self._run_index()
+
+        engine._close_snapshot()
+        with duckdb.connect(str(engine.DB_PATH)) as db:
+            db.execute("ALTER TABLE chunks DROP COLUMN locator")
+        _, out1 = self._run_index()
+        self.assertNotIn("catalog up to date", out1)
+        self.assertEqual(self._dump_db(engine.DB_PATH), self._fresh_dump())
+
+        engine._close_snapshot()
+        with duckdb.connect(str(engine.DB_PATH)) as db:
+            db.execute("ALTER TABLE page_images DROP COLUMN chars")
+        _, out2 = self._run_index()
+        self.assertNotIn("catalog up to date", out2)
+        self.assertEqual(self._dump_db(engine.DB_PATH), self._fresh_dump())

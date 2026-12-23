@@ -669,8 +669,9 @@ def main() -> None:
     parser = argparse.ArgumentParser(prog="python -m src.rag")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
-    index_parser = sub.add_parser("index", help="rebuild the local catalog index")
+    index_parser = sub.add_parser("index", help="update or rebuild the local catalog index")
     index_parser.add_argument("--data", type=Path, default=None)
+    index_parser.add_argument("--rebuild", action="store_true", help="recompute all embeddings from scratch")
 
     ask_parser = sub.add_parser("ask", help="ask one question against the index")
     ask_parser.add_argument("question")
@@ -745,7 +746,7 @@ def main() -> None:
         from src.rag.engine import index_catalog
 
         try:
-            manifest = index_catalog(rebuild=True, data_dir=args.data)
+            manifest = index_catalog(rebuild=True, data_dir=args.data, force=args.rebuild)
         except (RuntimeError, OSError, ValueError) as exc:
             raise SystemExit(str(exc)) from None
         print(f"chunk_count={manifest['chunk_count']}")
