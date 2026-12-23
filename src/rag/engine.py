@@ -943,16 +943,53 @@ def _preserve_damaged() -> None:
     wal.unlink(missing_ok=True)
 
 
-def index_catalog(rebuild: bool = True, data_dir: Path | None = None) -> dict[str, object]:
+def _can_reuse_vectors(manifest: dict | None, identity: Embedder) -> bool:
+    return (
+        manifest is not None
+        and manifest.get("schema_version") == INDEX_SCHEMA
+        and manifest.get("model_name") == embedding_model()
+        and manifest.get("embedding_dim") == EMBED_DIM
+        and manifest.get("embedding_key") == identity.key
+        and manifest.get("embedding_revision") == identity.revision
+    )
+
+
+def _load_reusable_vectors(manifest: dict | None, identity: Embedder) -> dict[str, list[float]]:
+    if not DB_PATH.exists() or not _can_reuse_vectors(manifest, identity):
+        return {}
+    try:
+        with duckdb.connect(str(DB_PATH), read_only=True) as db:
+            rows = db.execute(f"""
+                SELECT chunk_text, embedding FROM chunks
+                WHERE array_length(embedding) = {EMBED_DIM}
+                  AND list_count(list_filter(embedding, lambda v: v IS NULL OR NOT isfinite(v))) = 0
+                  AND array_cosine_similarity(embedding, embedding) BETWEEN 0.99 AND 1.01
+            """).fetchall()
+    except (duckdb.Error, ValueError, TypeError):
+        return {}
+    return {str(text): [float(v) for v in vector] for text, vector in rows if isinstance(text, str)}
+
+
+def index_catalog(
+    rebuild: bool = True,
+    data_dir: Path | None = None,
+    *,
+    force: bool = False,
+) -> dict[str, object]:
     DB_PATH.parent.mkdir(parents=True, exist_ok=True)
     try:
         with FileLock(DB_PATH.parent / ".publish.lock", timeout=5):
-            return _index_catalog(rebuild, data_dir)
+            return _index_catalog(rebuild, data_dir, force=force)
     except Timeout:
         raise RuntimeError("Another catalog build is in progress. Retry when it finishes.") from None
 
 
-def _index_catalog(rebuild: bool, data_dir: Path | None) -> dict[str, object]:
+def _index_catalog(
+    rebuild: bool,
+    data_dir: Path | None,
+    *,
+    force: bool = False,
+) -> dict[str, object]:
     damaged = False
     manifest = None
     if DB_PATH.exists():
@@ -966,22 +1003,52 @@ def _index_catalog(rebuild: bool, data_dir: Path | None) -> dict[str, object]:
         raise RuntimeError("Unsupported catalog schema. Use a compatible catalog version.")
     if not rebuild and manifest is not None:
         require_current_index(manifest)
-        data_dir = data_dir or ROOT / manifest.get("data_dir", "data")
-        if (manifest["chunk_count"] == stored_chunk_count() > 0
-                and manifest.get("layout") == "blocks" and manifest.get("page_images")
-                and manifest.get("inputs") == input_fingerprints(data_dir)):
-            return manifest
     data_dir = data_dir or (ROOT / manifest["data_dir"] if manifest and manifest.get("data_dir") else DATA_DIR)
     inputs = input_fingerprints(data_dir)
+    if not force and manifest is not None:
+        if (
+            manifest.get("schema_version") == INDEX_SCHEMA
+            and manifest.get("model_name") == embedding_model()
+            and manifest.get("embedding_dim") == EMBED_DIM
+            and manifest.get("chunker_version") == CHUNKER_VERSION
+            and manifest.get("render_version") == RENDER_VERSION
+            and manifest.get("data_dir") == rel_path(data_dir)
+            and manifest.get("layout") == "blocks"
+            and manifest.get("page_images")
+            and manifest.get("chunk_count") == stored_chunk_count() > 0
+            and manifest.get("snapshot_id") == _snapshot_id(manifest)
+            and manifest.get("inputs") == inputs
+        ):
+            identity = embedding_identity(download=True)
+            if (
+                manifest.get("embedding_key") == identity.key
+                and manifest.get("embedding_revision") == identity.revision
+            ):
+                print(f"catalog up to date: reused {manifest['chunk_count']}, computed 0")
+                return manifest
     chunks, indexed, skipped, empty_pages = collect_chunks(data_dir)
     if not chunks:
         raise RuntimeError(f"no chunks produced from {data_dir}")
     identity = embedding_identity(download=True)
-    print(f"embedding {len(chunks)} chunks with {embedding_model()}")
-    vectors = embed_texts(
-        [chunk.chunk_text for chunk in chunks],
-        prompt_name=DOCUMENT_PROMPT, identity=identity,
-    )
+    reusable = {} if (force or damaged) else _load_reusable_vectors(manifest, identity)
+    missing_texts = list(dict.fromkeys(
+        chunk.chunk_text for chunk in chunks if chunk.chunk_text not in reusable
+    ))
+    reused_count = sum(1 for chunk in chunks if chunk.chunk_text in reusable)
+    computed_count = len(missing_texts)
+    print(f"embeddings: reused {reused_count}, computed {computed_count} with {embedding_model()}")
+    if missing_texts:
+        computed_vectors = embed_texts(
+            missing_texts,
+            prompt_name=DOCUMENT_PROMPT,
+            identity=identity,
+        )
+        if len(computed_vectors) != len(missing_texts):
+            raise ValueError(
+                f"embed_texts returned {len(computed_vectors)} vectors for {len(missing_texts)} chunks"
+            )
+        reusable.update(zip(missing_texts, computed_vectors, strict=True))
+    vectors = [reusable[chunk.chunk_text] for chunk in chunks]
     counts: dict[str, int] = {}
     for item in indexed:
         modality = str(item["modality"])

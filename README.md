@@ -211,7 +211,7 @@ When `RAG_LLM_MODEL` is unset, the client reads `GET /v1/models`. One id marked 
 4. Read. The agent reads the selected pages and neighbors. A comparison can trigger up to two additional searches for missing evidence. It stops on coverage or after three searches and sends the fitted passages to the writer once.
 5. Write. The configured server receives the evidence. A number guard checks figures against the cited passages.
 
-Rebuild the index when files or the embedding model change. Each rebuild validates the staged database and checks the input hashes before replacing the live database. Its embedded manifest is authoritative. The JSON copy is for inspection.
+Re-run `index` when files or the embedding model change. It skips work when nothing changed and reuses embeddings for unchanged chunks when files change; pass `--rebuild` to recompute all embeddings from scratch. Each build validates the staged database and checks the input hashes before replacing the live database. Its embedded manifest is authoritative. The JSON copy is for inspection.
 
 ## Runtime budgets
 
