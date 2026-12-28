@@ -22,3 +22,7 @@ notebooks/
 tasks/
 NOTES.md
 README_RAG.md
+
+# Desktop Rust build artifacts and staged Python bundle
+desktop/target/
+desktop/staged/

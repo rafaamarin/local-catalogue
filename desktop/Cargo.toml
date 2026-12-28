@@ -1,0 +1,17 @@
+[package]
+name = "local-catalogue-desktop"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Native cross-platform desktop UI for Local Catalogue built with Rune."
+
+[[bin]]
+name = "local-catalogue-desktop"
+path = "src/main.rs"
+
+[dependencies]
+base64 = "0.22"
+rune = { git = "https://github.com/anomalyco/rune", rev = "ab22de1474b682d497d7eb88720dc15e83a16ba3", features = ["tooling"] }
+rune-kit = { git = "https://github.com/anomalyco/rune", rev = "ab22de1474b682d497d7eb88720dc15e83a16ba3", default-features = false, features = ["shell-layout", "menu", "extra-widgets"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
