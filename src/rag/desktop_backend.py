@@ -1742,7 +1742,10 @@ def serve(stdin: TextIO, proto_out: TextIO, *, synchronous: bool = False) -> int
         worker = threading.Thread(target=worker_loop, daemon=True, name="desktop-worker")
         worker.start()
 
-    for raw in stdin:
+    while True:
+        raw = stdin.readline()
+        if not raw:
+            break
         line = raw.strip()
         if not line:
             continue
@@ -1793,6 +1796,10 @@ def main(argv: list[str] | None = None) -> int:
     sys.stdout = sys.stderr
     os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")
     os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
+    if os.environ.get("LOCAL_CATALOGUE_E2E_TRACE") == "1":
+        import faulthandler
+
+        faulthandler.dump_traceback_later(45, repeat=True, file=sys.stderr)
     return serve(sys.stdin, proto_out)
 
 

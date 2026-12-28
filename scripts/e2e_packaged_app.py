@@ -149,6 +149,7 @@ def main() -> int:
             env["LOCAL_CATALOGUE_E2E_EXPORT_MD"] = str(export_md)
             env["HF_HUB_OFFLINE"] = "1"
             env["TRANSFORMERS_OFFLINE"] = "1"
+            env["LOCAL_CATALOGUE_E2E_TRACE"] = "1"
 
             cmd = [str(app_bin), *args.extra_arg, "--e2e-packaged"]
             if not args.allow_unbundled:

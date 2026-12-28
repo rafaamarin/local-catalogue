@@ -149,12 +149,17 @@ fn run_packaged_e2e_check(require_bundled: bool) -> Result<(), String> {
         let _ = tx.send(event);
     })?;
 
-    let recv_result = |expected_id: &str, timeout: Duration| -> Result<serde_json::Value, String> {
+    let recv_result = |step: &str,
+                       expected_id: &str,
+                       timeout: Duration|
+     -> Result<serde_json::Value, String> {
         let deadline = std::time::Instant::now() + timeout;
         loop {
             let remaining = deadline
                 .checked_duration_since(std::time::Instant::now())
-                .ok_or_else(|| format!("Timed out waiting for response to {expected_id}"))?;
+                .ok_or_else(|| {
+                    format!("Timed out waiting for {step} ({expected_id}) after {timeout:?}")
+                })?;
             match rx.recv_timeout(remaining) {
                 Ok(BackendEvent::Frame(IncomingFrame::Progress { stage, detail, .. })) => {
                     eprintln!("[e2e] {stage}: {detail}");
@@ -163,39 +168,47 @@ fn run_packaged_e2e_check(require_bundled: bool) -> Result<(), String> {
                 Ok(BackendEvent::Frame(IncomingFrame::Result { id, result, .. }))
                     if id == expected_id =>
                 {
+                    eprintln!("[e2e] ok {step}");
                     return Ok(result);
                 }
                 Ok(BackendEvent::Frame(IncomingFrame::Error { id, error, .. }))
                     if id == expected_id =>
                 {
-                    return Err(format!("Backend error [{}]: {}", error.code, error.message));
+                    return Err(format!(
+                        "Backend error in {step} [{}]: {}",
+                        error.code, error.message
+                    ));
                 }
                 Ok(BackendEvent::Frame(_)) => continue,
                 Ok(BackendEvent::ProtocolError(err)) => {
-                    return Err(format!("Protocol error: {err}"));
+                    return Err(format!("Protocol error in {step}: {err}"));
                 }
                 Ok(BackendEvent::Exited { code, stderr_tail }) => {
                     return Err(format!(
-                        "Backend exited prematurely (code={code:?}): {stderr_tail}"
+                        "Backend exited prematurely during {step} (code={code:?}): {stderr_tail}"
                     ));
                 }
-                Err(err) => return Err(format!("Channel receive error: {err}")),
+                Err(err) => {
+                    return Err(format!("Channel receive error during {step}: {err}"));
+                }
             }
         }
     };
 
     // 1. Bootstrap
+    eprintln!("[e2e] start bootstrap");
     let req_id = proc.send("bootstrap", json!({}))?;
     let boot: BootstrapResult =
-        serde_json::from_value(recv_result(&req_id, Duration::from_secs(30))?)
+        serde_json::from_value(recv_result("bootstrap", &req_id, Duration::from_secs(30))?)
             .map_err(|e| format!("Invalid bootstrap result: {e}"))?;
 
     // 2. Create notebook
+    eprintln!("[e2e] start notebooks.create");
     let req_id = proc.send(
         "notebooks.create",
         json!({ "name": "Packaged E2E Notebook" }),
     )?;
-    let created = recv_result(&req_id, Duration::from_secs(30))?;
+    let created = recv_result("notebooks.create", &req_id, Duration::from_secs(30))?;
     let nb_id = created
         .get("notebook_id")
         .and_then(serde_json::Value::as_str)
@@ -203,14 +216,16 @@ fn run_packaged_e2e_check(require_bundled: bool) -> Result<(), String> {
         .to_string();
 
     // 3. Add data-example/ and reindex
+    eprintln!("[e2e] start sources.add");
     let req_id = proc.send(
         "sources.add",
         json!({ "notebook_id": nb_id, "paths": [example_dir] }),
     )?;
-    let _added = recv_result(&req_id, Duration::from_secs(30))?;
+    let _added = recv_result("sources.add", &req_id, Duration::from_secs(30))?;
 
+    eprintln!("[e2e] start sources.reindex");
     let req_id = proc.send("sources.reindex", json!({ "notebook_id": nb_id }))?;
-    let indexed = recv_result(&req_id, Duration::from_secs(180))?;
+    let indexed = recv_result("sources.reindex", &req_id, Duration::from_secs(180))?;
     let chunk_count = indexed
         .get("chunk_count")
         .and_then(serde_json::Value::as_u64)
@@ -226,6 +241,7 @@ fn run_packaged_e2e_check(require_bundled: bool) -> Result<(), String> {
     }
 
     // 4. Configure mock local OpenAI-compatible server and test connection
+    eprintln!("[e2e] start settings.update");
     let req_id = proc.send(
         "settings.update",
         json!({
@@ -237,8 +253,9 @@ fn run_packaged_e2e_check(require_bundled: bool) -> Result<(), String> {
             }
         }),
     )?;
-    let _settings = recv_result(&req_id, Duration::from_secs(30))?;
+    let _settings = recv_result("settings.update", &req_id, Duration::from_secs(30))?;
 
+    eprintln!("[e2e] start models.test_writer");
     let req_id = proc.send(
         "models.test_writer",
         json!({
@@ -247,12 +264,13 @@ fn run_packaged_e2e_check(require_bundled: bool) -> Result<(), String> {
             "allow_lan": false,
         }),
     )?;
-    let tested = recv_result(&req_id, Duration::from_secs(30))?;
+    let tested = recv_result("models.test_writer", &req_id, Duration::from_secs(30))?;
     if tested.get("ok").and_then(serde_json::Value::as_bool) != Some(true) {
         return Err(format!("models.test_writer failed: {tested}"));
     }
 
     // 5. Ask a grounded question through the mock server
+    eprintln!("[e2e] start chat.ask");
     let req_id = proc.send(
         "chat.ask",
         json!({
@@ -262,8 +280,9 @@ fn run_packaged_e2e_check(require_bundled: bool) -> Result<(), String> {
             "search_only": false,
         }),
     )?;
-    let reply: ChatReply = serde_json::from_value(recv_result(&req_id, Duration::from_secs(60))?)
-        .map_err(|e| format!("Invalid chat.ask reply: {e}"))?;
+    let reply: ChatReply =
+        serde_json::from_value(recv_result("chat.ask", &req_id, Duration::from_secs(60))?)
+            .map_err(|e| format!("Invalid chat.ask reply: {e}"))?;
     let first = reply
         .citations
         .first()
@@ -276,6 +295,7 @@ fn run_packaged_e2e_check(require_bundled: bool) -> Result<(), String> {
     }
 
     // 6. Open cited passage in viewer
+    eprintln!("[e2e] start viewer.open_citation");
     let req_id = proc.send(
         "viewer.open_citation",
         json!({
@@ -286,9 +306,12 @@ fn run_packaged_e2e_check(require_bundled: bool) -> Result<(), String> {
             "saved_snippet": first.passage,
         }),
     )?;
-    let viewed: ViewSourceResult =
-        serde_json::from_value(recv_result(&req_id, Duration::from_secs(30))?)
-            .map_err(|e| format!("Invalid viewer.open_citation result: {e}"))?;
+    let viewed: ViewSourceResult = serde_json::from_value(recv_result(
+        "viewer.open_citation",
+        &req_id,
+        Duration::from_secs(30),
+    )?)
+    .map_err(|e| format!("Invalid viewer.open_citation result: {e}"))?;
     let viewed_title = match viewed {
         ViewSourceResult::Text { title, .. } | ViewSourceResult::Pdf { title, .. } => title,
     };
@@ -303,8 +326,9 @@ fn run_packaged_e2e_check(require_bundled: bool) -> Result<(), String> {
                 "enabled": false,
             }),
         )?;
-        let _ = recv_result(&req_id, Duration::from_secs(30))?;
+        let _ = recv_result("sources.set_enabled", &req_id, Duration::from_secs(30))?;
     }
+    eprintln!("[e2e] start chat.ask (zero sources)");
     let req_id = proc.send(
         "chat.ask",
         json!({
@@ -314,8 +338,12 @@ fn run_packaged_e2e_check(require_bundled: bool) -> Result<(), String> {
             "search_only": false,
         }),
     )?;
-    let blocked: ChatReply = serde_json::from_value(recv_result(&req_id, Duration::from_secs(30))?)
-        .map_err(|e| format!("Invalid zero-sources chat reply: {e}"))?;
+    let blocked: ChatReply = serde_json::from_value(recv_result(
+        "chat.ask (zero sources)",
+        &req_id,
+        Duration::from_secs(30),
+    )?)
+    .map_err(|e| format!("Invalid zero-sources chat reply: {e}"))?;
     let no_sources_blocked = blocked.kind == "no_sources"
         || blocked.kind == "no_sources_selected"
         || blocked.notices.iter().any(|n| {
@@ -329,6 +357,7 @@ fn run_packaged_e2e_check(require_bundled: bool) -> Result<(), String> {
     }
 
     // 8. Save note and export Markdown
+    eprintln!("[e2e] start notes.save");
     let req_id = proc.send(
         "notes.save",
         json!({
@@ -337,8 +366,9 @@ fn run_packaged_e2e_check(require_bundled: bool) -> Result<(), String> {
             "content": reply.answer,
         }),
     )?;
-    let _saved_note = recv_result(&req_id, Duration::from_secs(30))?;
+    let _saved_note = recv_result("notes.save", &req_id, Duration::from_secs(30))?;
 
+    eprintln!("[e2e] start notes.export_markdown");
     let req_id = proc.send(
         "notes.export_markdown",
         json!({
@@ -346,7 +376,7 @@ fn run_packaged_e2e_check(require_bundled: bool) -> Result<(), String> {
             "out_path": export_md,
         }),
     )?;
-    let _exported = recv_result(&req_id, Duration::from_secs(30))?;
+    let _exported = recv_result("notes.export_markdown", &req_id, Duration::from_secs(30))?;
 
     proc.shutdown();
     println!(

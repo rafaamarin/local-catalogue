@@ -1004,7 +1004,7 @@ def _validate_staged(path: Path, manifest: dict) -> None:
         if count != manifest["chunk_count"] or count <= 0 or invalid:
             raise RuntimeError("Staged catalog failed its vector integrity check.")
         db.execute("SELECT source_path, page, length(hex(jpeg)), image_area, chars FROM page_images LIMIT 1").fetchone()
-        missing_pdf_pages = db.execute("""
+        missing_pdf_pages = db.execute(r"""
             SELECT count(*) FROM (
                 SELECT DISTINCT source_path, CAST(regexp_extract(locator, '^p\.\s*(\d+)', 1) AS INTEGER) AS page
                 FROM chunks
