@@ -1,0 +1,143 @@
+name: desktop-bundle
+
+on:
+  push:
+    branches:
+      - main
+      - "desktop/**"
+  pull_request:
+
+env:
+  RUNE_REV: ab22de1474b682d497d7eb88720dc15e83a16ba3
+  CARGO_TERM_COLOR: always
+
+jobs:
+  desktop-matrix:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            platform: macos
+            formats: "app,dmg"
+          - os: windows-latest
+            platform: windows
+            formats: "win-dir,win-zip,msix"
+          - os: ubuntu-latest
+            platform: linux
+            formats: "linux-dir,deb,appimage"
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v5
+
+      - name: Install Python 3.12 via uv
+        run: uv python install 3.12
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Install Linux runtime prerequisites
+        if: matrix.platform == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxkbcommon0 libwayland-client0 libxkbcommon-x11-0 mesa-vulkan-drivers libfuse2 fuse3 file
+          curl -fsSL -o /tmp/appimagetool https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x /tmp/appimagetool
+          sudo mv /tmp/appimagetool /usr/local/bin/appimagetool
+
+      - name: Cache Cargo and rune-cli
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/rune*
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            desktop/target
+          key: desktop-${{ matrix.platform }}-${{ env.RUNE_REV }}-${{ hashFiles('desktop/Cargo.toml', 'desktop/Cargo.lock') }}
+          restore-keys: |
+            desktop-${{ matrix.platform }}-${{ env.RUNE_REV }}-
+
+      - name: Install pinned rune-cli
+        shell: bash
+        run: |
+          if ! command -v rune >/dev/null 2>&1 || ! rune --version | grep -q "${RUNE_REV:0:12}"; then
+            cargo install --git https://github.com/anomalyco/rune --rev "$RUNE_REV" --locked rune-cli
+          fi
+          rune --version
+
+      - name: Check Rust formatting, clippy, and unit tests
+        working-directory: desktop
+        run: |
+          cargo fmt --check
+          cargo clippy --all-targets -- -D warnings
+          cargo test
+
+      - name: Headless Rune UI verification (snap & tree)
+        working-directory: desktop
+        shell: bash
+        run: |
+          cargo build
+          if [ "${{ matrix.platform }}" = "windows" ]; then
+            BIN="target/debug/local-catalogue-desktop.exe"
+          else
+            BIN="target/debug/local-catalogue-desktop"
+          fi
+          mkdir -p target/headless-out
+          "$BIN" --scene demo --snap target/headless-out/phase1-demo.png --tree target/headless-out/phase1-tree.json --settle --size 1120x680 --scale 2
+          test -s target/headless-out/phase1-demo.png
+          test -s target/headless-out/phase1-tree.json
+
+      - name: Stage relocatable Python backend
+        run: uv run --no-extra notebook python scripts/stage_python_backend.py --out desktop/staged/backend
+
+      - name: Build release binary and package with rune bundle
+        working-directory: desktop
+        shell: bash
+        run: |
+          export APPIMAGE_EXTRACT_AND_RUN=1
+          rune bundle \
+            --format "${{ matrix.formats }}" \
+            --resource staged/backend:backend \
+            --out-dir target/bundle \
+            --json
+
+      - name: Verify bundled Python backend runs from packaged app (macOS)
+        if: matrix.platform == 'macos'
+        shell: bash
+        run: |
+          uv run --no-extra notebook python scripts/make_tiny_embed_model.py /tmp/tiny-embed-model
+          APP_BIN="desktop/target/bundle/Local Catalogue.app/Contents/MacOS/local-catalogue-desktop"
+          test -x "$APP_BIN"
+          LOCAL_CATALOGUE_DATA_DIR=/tmp/lc-macos-smoke RAG_EMBED_MODEL=/tmp/tiny-embed-model "$APP_BIN" --verify-bundled-backend
+          ls -lh desktop/target/bundle/*.dmg
+
+      - name: Verify bundled Python backend runs from packaged app (Windows)
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        run: |
+          uv run --no-extra notebook python scripts/make_tiny_embed_model.py "$env:TEMP\tiny-embed-model"
+          $env:LOCAL_CATALOGUE_DATA_DIR = "$env:TEMP\lc-win-smoke"
+          $env:RAG_EMBED_MODEL = "$env:TEMP\tiny-embed-model"
+          & "desktop\target\bundle\local-catalogue-desktop-windows-x86_64\local-catalogue-desktop.exe" --verify-bundled-backend
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-ChildItem desktop\target\bundle\*.zip, desktop\target\bundle\*.msix
+
+      - name: Verify bundled Python backend runs from packaged app (Linux)
+        if: matrix.platform == 'linux'
+        shell: bash
+        run: |
+          uv run --no-extra notebook python scripts/make_tiny_embed_model.py /tmp/tiny-embed-model
+          # 1) Verify installed .deb layout
+          dpkg-deb -x desktop/target/bundle/*.deb /tmp/deb-extracted
+          LOCAL_CATALOGUE_DATA_DIR=/tmp/lc-deb-smoke RAG_EMBED_MODEL=/tmp/tiny-embed-model \
+            /tmp/deb-extracted/usr/bin/local-catalogue-desktop --verify-bundled-backend
+          # 2) Verify AppImage execution (extracted mode works without FUSE on CI runners)
+          APPIMAGE="$(ls desktop/target/bundle/*.AppImage)"
+          chmod +x "$APPIMAGE"
+          LOCAL_CATALOGUE_DATA_DIR=/tmp/lc-appimage-smoke RAG_EMBED_MODEL=/tmp/tiny-embed-model \
+            "$APPIMAGE" --appimage-extract-and-run --verify-bundled-backend

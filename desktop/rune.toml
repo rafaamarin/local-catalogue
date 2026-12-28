@@ -1,0 +1,10 @@
+[bundle]
+package = "local-catalogue-desktop"
+bin = "local-catalogue-desktop"
+name = "Local Catalogue"
+id = "io.github.rafaamarin.local-catalogue"
+version = "0.1.0"
+category = "Productivity"
+min_macos = "13.0"
+publisher = "CN=Local Catalogue"
+copyright = "Copyright (c) Local Catalogue Contributors"
