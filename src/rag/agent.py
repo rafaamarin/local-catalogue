@@ -61,14 +61,27 @@ def missing_sides(clauses: tuple[str, ...], readings: list[Reading]) -> list[str
     return [clause for clause in clauses if not any(_covers(clause, r.text) for r in readings)]
 
 
-def gather(question: str, limits: Options, emit: Callable[[Step], None],
-           resolved: str | None = None) -> Evidence:
+def gather(
+    question: str,
+    limits: Options,
+    emit: Callable[[Step], None],
+    resolved: str | None = None,
+    *,
+    allowed_sources: frozenset[str] | None = None,
+) -> Evidence:
     queries = plan(question)
     clauses = tuple(queries[1:])
+    if allowed_sources is not None and not allowed_sources:
+        emit(Step("stop", "no selected sources"))
+        return Evidence([], [], [], False, clauses)
     queries[0] = resolved or question
     attribute = set(terms(question)) if resolved and resolved != question else set()
     emit(Step("plan", "check both parts" if len(queries) > 1 else "look up sources"))
-    load = lru_cache(maxsize=None)(engine.file_chunks)
+    load = lru_cache(maxsize=None)(
+        engine.file_chunks
+        if allowed_sources is None
+        else (lambda source_path: engine.file_chunks(source_path, allowed_sources=allowed_sources))
+    )
     hits = {}
     chosen = {}
     low_confidence = False
@@ -76,7 +89,11 @@ def gather(question: str, limits: Options, emit: Callable[[Step], None],
         if i and any(_covers(query, hit.chunk_text) for hit in chosen.values()):
             continue
         emit(Step("retrieve", "catalog" if not i else "missing evidence"))
-        found, decision = engine.lookup(query, limits.k)
+        found, decision = (
+            engine.lookup(query, limits.k)
+            if allowed_sources is None
+            else engine.lookup(query, limits.k, allowed_sources=allowed_sources)
+        )
         hits.update((h.chunk_id, h) for h in found)
         accepted = engine.supporting_hits(query, found)
         if attribute and not i:

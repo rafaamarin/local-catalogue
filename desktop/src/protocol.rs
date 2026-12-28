@@ -97,6 +97,180 @@ pub struct PingResult {
     pub embed_model: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[allow(dead_code)]
+pub struct DesktopSettings {
+    pub language: String,
+    pub theme: String,
+    pub embed_model: String,
+    #[serde(default)]
+    pub embed_local_dir: String,
+    pub llm_url: String,
+    #[serde(default)]
+    pub llm_model: String,
+    #[serde(default)]
+    pub allow_lan_llm: bool,
+    #[serde(default)]
+    pub verify_citations: bool,
+    #[serde(default)]
+    pub send_images: bool,
+    pub profile: String,
+    #[serde(default)]
+    pub onboarding_complete: bool,
+    #[serde(default)]
+    pub is_remote_lan: bool,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[allow(dead_code)]
+pub struct ModelStatus {
+    pub embed_model: String,
+    pub effective_embed_model: String,
+    pub is_local_folder: bool,
+    pub embed_ready: bool,
+    #[serde(default)]
+    pub embed_revision: String,
+    pub embed_disk_mb: u32,
+    #[serde(default)]
+    pub embed_error: String,
+    #[serde(default)]
+    pub license_url: String,
+    #[serde(default)]
+    pub is_remote_lan: bool,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[allow(dead_code)]
+pub struct DiscoveredWriter {
+    pub name: String,
+    pub chat_url: String,
+    pub models_url: String,
+    pub models: Vec<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[allow(dead_code)]
+pub struct NotebookListItem {
+    pub notebook_id: String,
+    pub name: String,
+    pub created_at: String,
+    pub updated_at: String,
+    pub source_count: u32,
+    pub ready_count: u32,
+    pub enabled_count: u32,
+    pub chunk_count: u32,
+    #[serde(default)]
+    pub model_name: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[allow(dead_code)]
+pub struct NotebookSource {
+    pub source_id: String,
+    pub name: String,
+    pub original_path: String,
+    pub rel_path: String,
+    pub modality: String,
+    pub enabled: bool,
+    pub status: String,
+    #[serde(default)]
+    pub error: Option<String>,
+    #[serde(default)]
+    pub chunks: u32,
+    #[serde(default)]
+    pub bytes: u64,
+    #[serde(default)]
+    pub sha256: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[allow(dead_code)]
+pub struct BootstrapResult {
+    pub protocol_version: u32,
+    pub python_version: String,
+    pub platform: String,
+    pub data_root: String,
+    pub example_dir: String,
+    pub settings: DesktopSettings,
+    pub notebooks: Vec<NotebookListItem>,
+    pub model_status: ModelStatus,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[allow(dead_code)]
+pub struct ChatCitation {
+    pub slot: u32,
+    #[serde(default)]
+    pub source_id: String,
+    pub source_path: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub modality: String,
+    pub locator: String,
+    #[serde(default)]
+    pub span: String,
+    #[serde(default)]
+    pub page: Option<u32>,
+    #[serde(default)]
+    pub similarity: f64,
+    #[serde(default)]
+    pub quote: String,
+    #[serde(default)]
+    pub passage: String,
+    #[serde(default)]
+    pub source_sha256: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[allow(dead_code)]
+pub struct ChatReply {
+    #[serde(default)]
+    pub session: String,
+    pub question: String,
+    pub answer: String,
+    pub kind: String,
+    pub sufficient: bool,
+    pub language: String,
+    #[serde(default)]
+    pub notices: Vec<String>,
+    #[serde(default)]
+    pub citations: Vec<ChatCitation>,
+    #[serde(default)]
+    pub used_writer: bool,
+    #[serde(default)]
+    pub is_remote_lan: bool,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[allow(dead_code)]
+pub struct StudyArtifactResult {
+    pub kind: String,
+    pub language: String,
+    pub content: String,
+    #[serde(default)]
+    pub reply_kind: String,
+    #[serde(default)]
+    pub notices: Vec<String>,
+    #[serde(default)]
+    pub citations: Vec<ChatCitation>,
+    #[serde(default)]
+    pub is_remote_lan: bool,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[allow(dead_code)]
+pub struct NoteItem {
+    pub note_id: String,
+    pub title: String,
+    pub content: String,
+    pub created_at: String,
+    pub updated_at: String,
+    #[serde(default)]
+    pub citations: Vec<ChatCitation>,
+}
+
+// Phase 1 compatibility payloads
 #[derive(Debug, Clone, Deserialize)]
 #[allow(dead_code)]
 pub struct SourceSummary {
@@ -171,6 +345,8 @@ pub enum ViewSourceResult {
         #[serde(default)]
         passage_text: String,
         #[serde(default)]
+        page_text: String,
+        #[serde(default)]
         stale_notice: Option<String>,
     },
 }
@@ -199,5 +375,38 @@ mod tests {
 
         let bad_json = parse_incoming_frame("not json");
         assert!(bad_json.is_err());
+    }
+
+    #[test]
+    fn deserializes_phase2_bootstrap_and_chat_reply() {
+        let raw_reply = r#"{
+            "session":"default",
+            "question":"What is Mars reserve?",
+            "answer":"Mars reserve is 42 percent [1].",
+            "kind":"cited",
+            "sufficient":true,
+            "language":"en",
+            "notices":["Low confidence"],
+            "citations":[{
+                "slot":1,
+                "source_id":"src-1234567890ab",
+                "source_path":"sources/src-1234567890ab/alpha.txt",
+                "title":"alpha.txt",
+                "modality":"text",
+                "locator":"lines:1-2",
+                "span":"lines 1-2",
+                "page":null,
+                "similarity":0.95,
+                "quote":"Mars reserve is 42 percent",
+                "passage":"Mars reserve is 42 percent",
+                "source_sha256":"abc"
+            }],
+            "used_writer":true,
+            "is_remote_lan":false
+        }"#;
+        let parsed: ChatReply = serde_json::from_str(raw_reply).expect("valid ChatReply");
+        assert_eq!(parsed.kind, "cited");
+        assert_eq!(parsed.citations.len(), 1);
+        assert_eq!(parsed.citations[0].source_id, "src-1234567890ab");
     }
 }
