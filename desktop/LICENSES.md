@@ -9,7 +9,7 @@ This document audits the licenses of the Python and Rust dependencies bundled in
 ## 1. Critical Finding: PyMuPDF (`pymupdf==1.28.2`)
 
 - **License:** Dual Licensed — **GNU Affero General Public License v3.0 (AGPL-3.0)** or **Artifex Commercial License**.
-- **Where it is used:** `src/rag/extract.py` (PDF text extraction and page rendering) and `src/rag/desktop_backend.py` (`viewer.render_page` / `viewer.open_citation` PDF bitmap rendering with passage highlighting).
+- **Where it is used:** `src/rag/engine.py` (PDF text extraction and page rendering), `src/rag/images.py` (PDF page image rendering), and `src/rag/desktop_backend.py` (`viewer.render_page` / `viewer.open_citation` PDF bitmap rendering with passage highlighting).
 - **Distribution impact when bundled in the desktop app:**
   Because PyMuPDF is imported in-process and bundled inside the distributable `.dmg`, `.msix`, `.zip`, `.AppImage`, and `.deb` packages, distributing those binaries publicly requires choosing one of three compliant paths:
   1. **Release the combined desktop application under AGPL-3.0** (including the corresponding source code, AGPL-3.0 license text, and attribution notices for all bundled components).
@@ -28,7 +28,7 @@ The packaged backend (`scripts/stage_python_backend.py`) ships a standalone relo
 | --- | --- | --- | --- |
 | CPython (`python-build-standalone`) | 3.12.x | PSF-2.0 (with bundled OpenSSL Apache-2.0, SQLite Public Domain, zlib, libffi MIT, etc.) | Relocatable runtime staged by `uv` |
 | `pymupdf` | 1.28.2 | **AGPL-3.0 or Artifex Commercial** | **Copyleft — see Section 1** |
-| `torch` | 2.15.0 | BSD-3-Clause / Apache-2.0 / Apache-2.0 WITH LLVM-exception | CPU-only wheels on Linux & Windows (`pytorch-cpu` index in `pyproject.toml`) |
+| `torch` | 2.15.0 (macOS arm64) / 2.16.0+cpu (Linux & Windows) | BSD-3-Clause / Apache-2.0 / Apache-2.0 WITH LLVM-exception | CPU-only wheels on Linux & Windows (`pytorch-cpu` index in `pyproject.toml`) |
 | `transformers` | 5.25.0 | Apache-2.0 | Local Hugging Face model loading |
 | `huggingface-hub` | 2.5.0 | Apache-2.0 | Model download / local cache resolution |
 | `tokenizers` | 0.23.3 | Apache-2.0 | Rust-backed fast tokenizers |
@@ -41,7 +41,9 @@ The packaged backend (`scripts/stage_python_backend.py`) ships a standalone relo
 | `numpy` | 2.5.4 | BSD-3-Clause (with 0BSD/MIT/Zlib/CC0 components) | Numerical arrays |
 | `scipy` | 1.18.1 | BSD-3-Clause | Scientific utilities |
 | `pillow` | 13.0.0 | MIT-CMU | Image handling |
-| `requests` | 2.34.2 | Apache-2.0 | Local OpenAI-compatible HTTP client |
+| `httpx` | 0.28.1 | BSD-3-Clause | Local OpenAI-compatible HTTP client |
+| `pydantic` | 2.14.2 | MIT | Schema validation |
+| `trafilatura` | 2.4.0 | Apache-2.0 | HTML/web-document text extraction |
 | `pyyaml` | 6.0.4 | MIT | Config parsing |
 | `jinja2` | 3.1.6 | BSD-3-Clause | Prompt templates |
 | `filelock` | 4.3.2 | MIT | Cross-process lock files |
@@ -65,7 +67,6 @@ The packaged backend (`scripts/stage_python_backend.py`) ships a standalone relo
 | `rune`, `rune-kit` | `github.com/anomalyco/rune` (`dev` rev `ab22de1474b682d497d7eb88720dc15e83a16ba3`) | Check upstream `anomalyco/rune` repository LICENSE before public release (pre-release `dev` snapshot) |
 | `serde`, `serde_json` | crates.io | MIT OR Apache-2.0 |
 | `base64` | crates.io | MIT OR Apache-2.0 |
-| `rfd` | crates.io | MIT |
 
 ---
 

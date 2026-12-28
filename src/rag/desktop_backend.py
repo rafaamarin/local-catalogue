@@ -1177,10 +1177,10 @@ class DesktopBackend:
 
         meta, allowed, by_rel = self._allowed_sources(nb_id)
         if not allowed:
-            return self._no_sources_response(kind, lang)
+            return self._no_sources_study_response(kind, lang)
         paths = self._store.notebook_paths(nb_id)
         if not paths.db_path.is_file():
-            return self._no_sources_response(kind, lang)
+            return self._no_sources_study_response(kind, lang)
 
         _, is_lan = validate_llm_url(settings.llm_url, allow_lan=settings.allow_lan_llm)
         limits = settings.options()
@@ -1198,7 +1198,7 @@ class DesktopBackend:
                         for chunk in chunks[:2]:
                             readings.append(Reading(chunk.source_path, chunk.locator, chunk.chunk_text, False, chunk))
         if not readings:
-            return self._no_sources_response(kind, lang)
+            return self._no_sources_study_response(kind, lang)
 
         instruction = _STUDY_PROMPTS[kind][lang]
         prompt = fit_prompt(instruction, readings, paths.root, [], limits, reserve_anchors=True)
@@ -1370,6 +1370,18 @@ class DesktopBackend:
             }
         return self._read_non_pdf_file(src.source_id, live_path, locator, saved_passage)
 
+    def _no_sources_study_response(self, kind: str, lang: str) -> dict[str, Any]:
+        base = self._no_sources_response(kind, lang)
+        return {
+            "kind": kind,
+            "language": lang,
+            "content": base["answer"],
+            "reply_kind": "no_sources",
+            "notices": base["notices"],
+            "citations": [],
+            "is_remote_lan": False,
+        }
+
     def _render_pdf_file(
         self,
         source_id: str,
@@ -1415,6 +1427,7 @@ class DesktopBackend:
             "locator": f"p. {clamped}",
             "page": clamped,
             "page_count": page_count,
+            "zoom": float(zoom),
             "width": int(pix.width),
             "height": int(pix.height),
             "rgba_b64": rgba_b64,

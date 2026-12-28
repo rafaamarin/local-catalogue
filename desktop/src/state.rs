@@ -71,6 +71,13 @@ pub enum ModalState {
     ConfirmRemoveSource { source_id: String, name: String },
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NarrowDrawer {
+    None,
+    Sources,
+    Right,
+}
+
 #[derive(Debug, Clone)]
 #[allow(dead_code)]
 pub enum ViewerState {
@@ -90,6 +97,8 @@ pub enum ViewerState {
         page: u32,
         page_count: u32,
         zoom: f32,
+        width: u32,
+        height: u32,
         pixels: Pixels,
         passage_text: String,
         stale_notice: Option<String>,
@@ -186,6 +195,7 @@ pub struct DesktopState {
     // Responsive collapsible panes
     pub show_sources_pane: bool,
     pub show_right_pane: bool,
+    pub narrow_drawer: NarrowDrawer,
 
     // Modals & settings inputs
     pub modal: ModalState,
@@ -272,6 +282,7 @@ impl DesktopState {
             note_body_input: TextEdit::new(""),
             show_sources_pane: true,
             show_right_pane: true,
+            narrow_drawer: NarrowDrawer::None,
             modal: ModalState::None,
             pending: HashMap::new(),
             backend: Arc::new(Mutex::new(None)),
@@ -1440,6 +1451,7 @@ impl DesktopState {
                         title,
                         page,
                         page_count,
+                        zoom,
                         width,
                         height,
                         rgba_b64,
@@ -1453,7 +1465,9 @@ impl DesktopState {
                                 title,
                                 page,
                                 page_count,
-                                zoom: 1.5,
+                                zoom,
+                                width,
+                                height,
                                 pixels: Pixels::from_rgba(width, height, rgba),
                                 passage_text,
                                 stale_notice,
