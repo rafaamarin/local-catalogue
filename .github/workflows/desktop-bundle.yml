@@ -41,11 +41,7 @@ jobs:
       - name: Run Python desktop & CLI compatibility tests
         run: |
           uv sync --frozen --no-extra notebook
-          uv run --no-extra notebook python -m unittest \
-            tests/test_cli_compatibility.py \
-            tests/test_desktop_backend.py \
-            tests/test_desktop_contract.py \
-            tests/test_agent_contract.py
+          uv run --no-extra notebook python -m unittest tests/test_cli_compatibility.py tests/test_desktop_backend.py tests/test_desktop_contract.py tests/test_agent_contract.py
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
