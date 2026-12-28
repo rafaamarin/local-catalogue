@@ -1796,6 +1796,16 @@ def main(argv: list[str] | None = None) -> int:
     sys.stdout = sys.stderr
     os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")
     os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
+    if os.name == "nt":
+        # On Windows, importing OpenBLAS/NumPy/PyTorch native DLLs for the first
+        # time from a non-main worker thread can deadlock in DllMain under the
+        # OS loader lock. Preload core native extensions on the main thread before
+        # spawning the background request worker.
+        for _mod in ("numpy", "pandas", "duckdb", "pymupdf", "torch"):
+            try:
+                __import__(_mod)
+            except Exception as exc:
+                _log(f"Optional Windows preload of {_mod} skipped: {type(exc).__name__}")
     if os.environ.get("LOCAL_CATALOGUE_E2E_TRACE") == "1":
         import faulthandler
 
