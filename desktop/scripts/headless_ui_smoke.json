@@ -1,0 +1,9 @@
+[
+  { "t": 0.05, "type": "tap", "key": "tab-notes" },
+  { "t": 0.15, "type": "tap", "key": "note-title-input" },
+  { "t": 0.25, "type": "type", "text": "Key metrics", "every": 0.01 },
+  { "t": 0.45, "type": "tap", "key": "btn-locale" },
+  { "t": 0.55, "type": "tap", "key": "btn-settings" },
+  { "t": 0.65, "type": "tap", "key": "set-theme-light" },
+  { "t": 0.75, "type": "tap", "key": "btn-settings-close" }
+]

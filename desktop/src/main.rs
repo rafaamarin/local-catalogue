@@ -1,11 +1,13 @@
-//! Entrypoint for Local Catalogue Desktop (Phase 1 risk prototype).
+//! Entrypoint for Local Catalogue Desktop.
 
 #![forbid(unsafe_code)]
 
-mod app;
 mod backend;
+mod i18n;
 mod paths;
 mod protocol;
+mod state;
+mod ui;
 
 use std::sync::mpsc;
 use std::time::Duration;
@@ -13,10 +15,11 @@ use std::time::Duration;
 use rune::{App, AppSpec};
 use serde_json::json;
 
-use crate::app::{PrototypeState, view};
 use crate::backend::{BackendEvent, BackendProcess};
 use crate::paths::resolve_backend_config;
 use crate::protocol::{AskResult, IncomingFrame, IndexExampleResult, PingResult, ViewSourceResult};
+use crate::state::DesktopState;
+use crate::ui::{on_key, view};
 
 fn run_bundled_smoke_check() -> Result<(), String> {
     let cfg = resolve_backend_config()?;
@@ -129,14 +132,16 @@ fn main() {
 
     rune::prewarm_gpu();
 
-    let spec = AppSpec::<PrototypeState> {
-        scenes: &[("demo", |s| s.populate_demo_scene())],
-        ..AppSpec::new(
-            "Local Catalogue",
-            (1120.0, 680.0),
-            PrototypeState::new,
-            view,
-        )
+    let spec = AppSpec::<DesktopState> {
+        scenes: &[
+            ("demo", |s| s.populate_demo_notebook()),
+            ("home", |s| s.populate_demo_home()),
+            ("notebook", |s| s.populate_demo_notebook()),
+            ("onboarding", |s| s.populate_demo_onboarding()),
+            ("settings", |s| s.populate_demo_settings()),
+        ],
+        on_key: Some(on_key),
+        ..AppSpec::new("Local Catalogue", (1240.0, 760.0), DesktopState::new, view)
     };
     let app = App::new(spec);
     let handle = app.handle();
@@ -158,7 +163,7 @@ fn main() {
 
     app.run();
 
-    // Ensure the spawned Python worker terminates cleanly on exit.
+    // Terminate only the Python child spawned by this app (never external user LLM servers).
     if let Ok(guard) = backend_cleanup.lock()
         && let Some(backend_arc) = guard.as_ref()
         && let Ok(mut proc_slot) = backend_arc.lock()
