@@ -193,4 +193,4 @@ jobs:
           chmod +x "$APPIMAGE"
           uv run --no-extra notebook python scripts/e2e_packaged_app.py \
             --app-bin "$APPIMAGE" \
-            --extra-arg --appimage-extract-and-run
+            --extra-arg=--appimage-extract-and-run

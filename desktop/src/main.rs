@@ -38,7 +38,10 @@ fn run_bundled_smoke_check() -> Result<(), String> {
                 .checked_duration_since(std::time::Instant::now())
                 .ok_or_else(|| format!("Timed out waiting for response to {expected_id}"))?;
             match rx.recv_timeout(remaining) {
-                Ok(BackendEvent::Frame(IncomingFrame::Progress { .. })) => continue,
+                Ok(BackendEvent::Frame(IncomingFrame::Progress { stage, detail, .. })) => {
+                    eprintln!("[e2e] {stage}: {detail}");
+                    continue;
+                }
                 Ok(BackendEvent::Frame(IncomingFrame::Result { id, result, .. }))
                     if id == expected_id =>
                 {
@@ -153,7 +156,10 @@ fn run_packaged_e2e_check(require_bundled: bool) -> Result<(), String> {
                 .checked_duration_since(std::time::Instant::now())
                 .ok_or_else(|| format!("Timed out waiting for response to {expected_id}"))?;
             match rx.recv_timeout(remaining) {
-                Ok(BackendEvent::Frame(IncomingFrame::Progress { .. })) => continue,
+                Ok(BackendEvent::Frame(IncomingFrame::Progress { stage, detail, .. })) => {
+                    eprintln!("[e2e] {stage}: {detail}");
+                    continue;
+                }
                 Ok(BackendEvent::Frame(IncomingFrame::Result { id, result, .. }))
                     if id == expected_id =>
                 {
