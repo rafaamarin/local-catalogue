@@ -259,7 +259,7 @@ def maintain(path: Path, other: Path, *, restore: bool) -> str:
             with closing(sqlite3.connect(target)) as checked:
                 last = checked.execute("SELECT coalesce(max(id), 0) FROM turns").fetchone()[0]
             if restore:
-                with target.open("rb") as staged:
+                with target.open("r+b") as staged:
                     os.fsync(staged.fileno())
                 family = [path, *(path.with_name(path.name + suffix)
                                   for suffix in ("-wal", "-shm", "-journal"))]

@@ -246,7 +246,9 @@ pub struct ChatReply {
 #[allow(dead_code)]
 pub struct StudyArtifactResult {
     pub kind: String,
+    #[serde(default)]
     pub language: String,
+    #[serde(default)]
     pub content: String,
     #[serde(default)]
     pub reply_kind: String,
@@ -317,6 +319,10 @@ pub struct AskResult {
     pub citations: Vec<CitationItem>,
 }
 
+fn default_pdf_zoom() -> f32 {
+    1.5
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 #[allow(dead_code)]
@@ -337,6 +343,8 @@ pub enum ViewSourceResult {
         locator: String,
         page: u32,
         page_count: u32,
+        #[serde(default = "default_pdf_zoom")]
+        zoom: f32,
         width: u32,
         height: u32,
         rgba_b64: String,

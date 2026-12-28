@@ -1177,10 +1177,10 @@ class DesktopBackend:
 
         meta, allowed, by_rel = self._allowed_sources(nb_id)
         if not allowed:
-            return self._no_sources_response(kind, lang)
+            return self._no_sources_study_response(kind, lang)
         paths = self._store.notebook_paths(nb_id)
         if not paths.db_path.is_file():
-            return self._no_sources_response(kind, lang)
+            return self._no_sources_study_response(kind, lang)
 
         _, is_lan = validate_llm_url(settings.llm_url, allow_lan=settings.allow_lan_llm)
         limits = settings.options()
@@ -1198,7 +1198,7 @@ class DesktopBackend:
                         for chunk in chunks[:2]:
                             readings.append(Reading(chunk.source_path, chunk.locator, chunk.chunk_text, False, chunk))
         if not readings:
-            return self._no_sources_response(kind, lang)
+            return self._no_sources_study_response(kind, lang)
 
         instruction = _STUDY_PROMPTS[kind][lang]
         prompt = fit_prompt(instruction, readings, paths.root, [], limits, reserve_anchors=True)
@@ -1370,6 +1370,18 @@ class DesktopBackend:
             }
         return self._read_non_pdf_file(src.source_id, live_path, locator, saved_passage)
 
+    def _no_sources_study_response(self, kind: str, lang: str) -> dict[str, Any]:
+        base = self._no_sources_response(kind, lang)
+        return {
+            "kind": kind,
+            "language": lang,
+            "content": base["answer"],
+            "reply_kind": "no_sources",
+            "notices": base["notices"],
+            "citations": [],
+            "is_remote_lan": False,
+        }
+
     def _render_pdf_file(
         self,
         source_id: str,
@@ -1415,6 +1427,7 @@ class DesktopBackend:
             "locator": f"p. {clamped}",
             "page": clamped,
             "page_count": page_count,
+            "zoom": float(zoom),
             "width": int(pix.width),
             "height": int(pix.height),
             "rgba_b64": rgba_b64,
@@ -1742,7 +1755,10 @@ def serve(stdin: TextIO, proto_out: TextIO, *, synchronous: bool = False) -> int
         worker = threading.Thread(target=worker_loop, daemon=True, name="desktop-worker")
         worker.start()
 
-    for raw in stdin:
+    while True:
+        raw = stdin.readline()
+        if not raw:
+            break
         line = raw.strip()
         if not line:
             continue
@@ -1793,6 +1809,20 @@ def main(argv: list[str] | None = None) -> int:
     sys.stdout = sys.stderr
     os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")
     os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
+    if os.name == "nt":
+        # On Windows, importing OpenBLAS/NumPy/PyTorch native DLLs for the first
+        # time from a non-main worker thread can deadlock in DllMain under the
+        # OS loader lock. Preload core native extensions on the main thread before
+        # spawning the background request worker.
+        for _mod in ("numpy", "pandas", "duckdb", "pymupdf", "torch"):
+            try:
+                __import__(_mod)
+            except Exception as exc:
+                _log(f"Optional Windows preload of {_mod} skipped: {type(exc).__name__}")
+    if os.environ.get("LOCAL_CATALOGUE_E2E_TRACE") == "1":
+        import faulthandler
+
+        faulthandler.dump_traceback_later(45, repeat=True, file=sys.stderr)
     return serve(sys.stdin, proto_out)
 
 

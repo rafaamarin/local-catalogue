@@ -41,6 +41,7 @@ impl BackendProcess {
             .arg("-u")
             .arg("-m")
             .arg("src.rag.desktop_backend")
+            .current_dir(&cfg.app_dir)
             .env("PYTHONPATH", build_pythonpath(cfg))
             .env("PYTHONNOUSERSITE", "1")
             .env("PYTHONDONTWRITEBYTECODE", "1")

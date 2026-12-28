@@ -15,7 +15,8 @@ use rune_kit::{
 
 use crate::i18n::{Strings, tr};
 use crate::state::{
-    AppScreen, BackendStatus, DesktopState, IndexJobState, ModalState, RightTab, ViewerState,
+    AppScreen, BackendStatus, DesktopState, IndexJobState, ModalState, NarrowDrawer, RightTab,
+    ViewerState,
 };
 
 const NARROW_WIDTH: f32 = 940.0;
@@ -97,13 +98,25 @@ pub fn view(s: &DesktopState, cx: &mut Cx<DesktopState>) -> El {
     let c = &k.c;
     let t = tr(s.locale());
     let narrow = cx.window_width() < NARROW_WIDTH;
+    let chrome = cx.chrome_insets();
+    let leading_inset = chrome.leading.max(cx.titlebar_inset());
+    let trailing_inset = chrome.trailing;
+    let top_inset = chrome.top.max(cx.full_screen_top_inset());
 
     let mut page = col()
         .key("app-root")
         .w_full()
         .h_full()
         .fill(c.bg_base)
-        .child(top_bar(s, &k, t, narrow));
+        .child(top_bar(
+            s,
+            &k,
+            t,
+            narrow,
+            leading_inset,
+            trailing_inset,
+            top_inset,
+        ));
 
     if s.settings.is_remote_lan {
         page = page.child(
@@ -151,7 +164,15 @@ pub fn view(s: &DesktopState, cx: &mut Cx<DesktopState>) -> El {
     page
 }
 
-fn top_bar(s: &DesktopState, k: &Kit, t: &Strings, narrow: bool) -> El {
+fn top_bar(
+    s: &DesktopState,
+    k: &Kit,
+    t: &Strings,
+    narrow: bool,
+    leading_inset: f32,
+    trailing_inset: f32,
+    top_inset: f32,
+) -> El {
     let c = &k.c;
 
     let status_badge = match &s.status {
@@ -207,28 +228,58 @@ fn top_bar(s: &DesktopState, k: &Kit, t: &Strings, narrow: bool) -> El {
     let mut right = row().gap(6.0).items_center();
 
     if matches!(s.screen, AppScreen::Notebook { .. }) {
+        let sources_active = if narrow {
+            s.narrow_drawer == NarrowDrawer::Sources
+        } else {
+            s.show_sources_pane
+        };
+        let right_active = if narrow {
+            s.narrow_drawer == NarrowDrawer::Right
+        } else {
+            s.show_right_pane
+        };
         right = right
             .child(
                 Button::new(t.toggle_sources)
-                    .variant(if s.show_sources_pane && !narrow {
+                    .variant(if sources_active {
                         ButtonVariant::Neutral
                     } else {
                         ButtonVariant::Outline
                     })
                     .control_size(ControlSize::Small)
-                    .on_press(|s: &mut DesktopState| s.show_sources_pane = !s.show_sources_pane)
+                    .on_press(move |s: &mut DesktopState| {
+                        if narrow {
+                            s.narrow_drawer = if s.narrow_drawer == NarrowDrawer::Sources {
+                                NarrowDrawer::None
+                            } else {
+                                NarrowDrawer::Sources
+                            };
+                        } else {
+                            s.show_sources_pane = !s.show_sources_pane;
+                        }
+                    })
                     .build(k)
                     .key("btn-toggle-sources"),
             )
             .child(
                 Button::new(t.toggle_viewer)
-                    .variant(if s.show_right_pane && !narrow {
+                    .variant(if right_active {
                         ButtonVariant::Neutral
                     } else {
                         ButtonVariant::Outline
                     })
                     .control_size(ControlSize::Small)
-                    .on_press(|s: &mut DesktopState| s.show_right_pane = !s.show_right_pane)
+                    .on_press(move |s: &mut DesktopState| {
+                        if narrow {
+                            s.narrow_drawer = if s.narrow_drawer == NarrowDrawer::Right {
+                                NarrowDrawer::None
+                            } else {
+                                NarrowDrawer::Right
+                            };
+                        } else {
+                            s.show_right_pane = !s.show_right_pane;
+                        }
+                    })
                     .build(k)
                     .key("btn-toggle-right"),
             );
@@ -283,16 +334,30 @@ fn top_bar(s: &DesktopState, k: &Kit, t: &Strings, narrow: bool) -> El {
                 .key("btn-settings"),
         );
 
+    let pad_left = if leading_inset > 0.0 {
+        leading_inset + 12.0
+    } else {
+        16.0
+    };
+    let pad_right = if trailing_inset > 0.0 {
+        trailing_inset + 12.0
+    } else {
+        16.0
+    };
+
     row()
         .key("top-bar")
         .w_full()
-        .h(52.0)
-        .px(16.0)
+        .h(52.0 + top_inset)
+        .pt(top_inset)
+        .pl(pad_left)
+        .pr(pad_right)
         .gap(12.0)
         .items_center()
         .justify_between()
         .fill(c.layer_01)
         .border_sides([0.0, 0.0, 1.0, 0.0], c.border_weak)
+        .window_drag()
         .child(left)
         .child(right)
 }
@@ -739,8 +804,16 @@ fn home_view(s: &DesktopState, k: &Kit, t: &Strings) -> El {
 // ---------------------------------------------------------------------------
 
 fn notebook_view(s: &DesktopState, k: &Kit, t: &Strings, narrow: bool) -> El {
-    let show_left = s.show_sources_pane && (!narrow || !s.show_right_pane);
-    let show_right = s.show_right_pane && (!narrow || !s.show_sources_pane);
+    let show_left = if narrow {
+        s.narrow_drawer == NarrowDrawer::Sources
+    } else {
+        s.show_sources_pane
+    };
+    let show_right = if narrow {
+        s.narrow_drawer == NarrowDrawer::Right
+    } else {
+        s.show_right_pane
+    };
 
     let mut workspace = row().key("screen-notebook").w_full().grow(1.0).min_h(0.0);
 
@@ -1398,6 +1471,8 @@ fn viewer_body(s: &DesktopState, k: &Kit, t: &Strings) -> El {
             page,
             page_count,
             zoom,
+            width,
+            height,
             pixels,
             passage_text,
             stale_notice,
@@ -1486,15 +1561,30 @@ fn viewer_body(s: &DesktopState, k: &Kit, t: &Strings) -> El {
                         .key("viewer-stale"),
                 );
             }
+            let base_w = 340.0 * (*zoom / 1.5).clamp(0.5, 2.5);
+            let aspect = if *width > 0 {
+                *height as f32 / *width as f32
+            } else {
+                1.294
+            };
+            let display_h = (base_w * aspect).max(220.0);
             wrap = wrap.child(
-                el().key("viewer-pdf-image")
+                col()
+                    .key("viewer-pdf-scroll")
                     .w_full()
                     .grow(1.0)
                     .min_h(220.0)
                     .radius(k.radius.md)
-                    .fill(Color::WHITE)
+                    .fill(c.layer_02)
                     .border(1.0, c.border_weak)
-                    .pixels_fit(pixels, SurfaceFit::Fit),
+                    .scroll(ScrollSpec::default())
+                    .child(
+                        el().key("viewer-pdf-image")
+                            .w(base_w)
+                            .h(display_h)
+                            .fill(Color::WHITE)
+                            .pixels_fit(pixels, SurfaceFit::Fit),
+                    ),
             );
             if !passage_text.is_empty() {
                 wrap = wrap.child(
@@ -2162,6 +2252,14 @@ mod tests {
         assert!(narrow_rt.find("pane-right").is_none());
         assert!(narrow_rt.find("btn-toggle-sources").is_some());
         assert!(narrow_rt.find("btn-toggle-right").is_some());
+
+        // Clicking Sources opens Sources (not Right), clicking Viewer/Notes opens Right
+        click(&mut narrow_rt, "btn-toggle-sources");
+        assert!(narrow_rt.find("pane-sources").is_some());
+        assert!(narrow_rt.find("pane-right").is_none());
+        click(&mut narrow_rt, "btn-toggle-right");
+        assert!(narrow_rt.find("pane-right").is_some());
+        assert!(narrow_rt.find("pane-sources").is_none());
     }
 
     #[test]
@@ -2188,6 +2286,34 @@ mod tests {
                 .iter()
                 .any(|(_, n)| n.author_id() == Some("btn-finish-onboarding")),
             "Finish onboarding button must appear in accessibility tree"
+        );
+    }
+
+    #[test]
+    fn headless_top_bar_clears_macos_traffic_lights_and_windows_captions() {
+        let mut state = DesktopState::new();
+        state.populate_demo_home();
+        let env = Env {
+            system_dark: true,
+            scale: 2.0,
+        };
+        let mut rt = Runtime::new(state, view, (1200.0, 740.0), env);
+        let mut insets = rune::ChromeInsets::default();
+        insets.leading = 78.0;
+        insets.trailing = 138.0;
+        insets.height = 52.0;
+        rt.set_chrome_insets(insets);
+        rt.frame(0.0);
+
+        let (brand_x, _) = rt.find("app-title").expect("app-title present");
+        assert!(
+            brand_x > 78.0,
+            "app-title center ({brand_x}) must clear macOS traffic lights (78pt)"
+        );
+        let (settings_x, _) = rt.find("btn-settings").expect("btn-settings present");
+        assert!(
+            settings_x < 1200.0 - 138.0,
+            "btn-settings center ({settings_x}) must clear Windows caption buttons (138pt)"
         );
     }
 }
