@@ -12,7 +12,7 @@ mod ui;
 use std::sync::mpsc;
 use std::time::Duration;
 
-use rune::{App, AppSpec};
+use rune::{App, AppSpec, Titlebar};
 use serde_json::json;
 
 use crate::backend::{BackendEvent, BackendProcess};
@@ -429,7 +429,9 @@ fn main() {
         on_key: Some(on_key),
         ..AppSpec::new("Local Catalogue", (1240.0, 760.0), DesktopState::new, view)
     };
-    let app = App::new(spec);
+    let app = App::new(spec)
+        .titlebar(Titlebar::new(52.0))
+        .standard_menus();
     let handle = app.handle();
     let handle_for_ready = handle.clone();
     let backend_cleanup = std::sync::Arc::new(std::sync::Mutex::new(None));
