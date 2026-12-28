@@ -31,14 +31,21 @@ class PageImage:
         ]
 
 
-def index_pages(con: duckdb.DuckDBPyConnection, root: Path, sources: set[str]) -> None:
+def index_pages(
+    con: duckdb.DuckDBPyConnection,
+    root: Path,
+    sources: set[str],
+    *,
+    source_files: dict[str, Path] | None = None,
+) -> None:
     import pymupdf
 
     con.execute("""CREATE TABLE page_images(
                    source_path VARCHAR, page INTEGER, jpeg BLOB, image_area DOUBLE, chars INTEGER,
                    PRIMARY KEY (source_path, page))""")
     for source in sorted(sources):
-        with pymupdf.open(root / source) as document:
+        path = source_files[source] if source_files and source in source_files else root / source
+        with pymupdf.open(path) as document:
             for page in document:
                 scale = 768 / max(page.rect.width, page.rect.height)
                 pix = page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), alpha=False)
@@ -48,10 +55,17 @@ def index_pages(con: duckdb.DuckDBPyConnection, root: Path, sources: set[str]) -
                              area / abs(page.rect), len(page.get_text())])
 
 
-def page_images(anchors: list[Hit], limit: int) -> list[PageImage]:
+def page_images(
+    anchors: list[Hit],
+    limit: int,
+    *,
+    allowed_sources: frozenset[str] | None = None,
+) -> list[PageImage]:
     from src.rag.engine import read_cursor
 
     if not limit:
+        return []
+    if allowed_sources is not None and not allowed_sources:
         return []
     images = []
     seen = set()
@@ -59,6 +73,8 @@ def page_images(anchors: list[Hit], limit: int) -> list[PageImage]:
         if not con.execute("SELECT 1 FROM duckdb_tables() WHERE table_name='page_images'").fetchone():
             return []
         for i, hit in enumerate(anchors, 1):
+            if allowed_sources is not None and hit.source_path not in allowed_sources:
+                continue
             source, page = page_key(hit)
             if hit.modality != "pdf" or not page.isdecimal():
                 continue

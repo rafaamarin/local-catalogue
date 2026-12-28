@@ -20,12 +20,15 @@ jobs:
           - os: macos-15
             platform: macos
             formats: "app,dmg"
+            category: "public.app-category.productivity"
           - os: windows-latest
             platform: windows
             formats: "win-dir,win-zip,msix"
+            category: "Office"
           - os: ubuntu-latest
             platform: linux
             formats: "linux-dir,deb,appimage"
+            category: "Office"
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -95,6 +98,17 @@ jobs:
       - name: Stage relocatable Python backend
         run: uv run --no-extra notebook python scripts/stage_python_backend.py --out desktop/staged/backend
 
+      - name: Add Windows SDK makeappx to PATH
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        run: |
+          $kitBin = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\makeappx.exe" -ErrorAction SilentlyContinue | Sort-Object FullName -Descending | Select-Object -First 1
+          if (-not $kitBin) {
+            throw "makeappx.exe not found under Windows Kits"
+          }
+          Write-Host "Using makeappx from $($kitBin.DirectoryName)"
+          Add-Content -Path $env:GITHUB_PATH -Value $kitBin.DirectoryName
+
       - name: Build release binary and package with rune bundle
         working-directory: desktop
         shell: bash
@@ -102,6 +116,7 @@ jobs:
           export APPIMAGE_EXTRACT_AND_RUN=1
           rune bundle \
             --format "${{ matrix.formats }}" \
+            --category "${{ matrix.category }}" \
             --resource staged/backend:backend \
             --out-dir target/bundle \
             --json

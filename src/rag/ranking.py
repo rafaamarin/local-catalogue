@@ -54,17 +54,37 @@ class BM25:
                 postings[term].append((key, weight * count * 2.2 / (norm + count)))
         return cls(dict(postings))
 
-    def search(self, text: str, limit: int) -> list[str]:
+    def search(
+        self,
+        text: str,
+        limit: int,
+        *,
+        allowed_ids: frozenset[str] | None = None,
+    ) -> list[str]:
+        if allowed_ids is not None and not allowed_ids:
+            return []
         scores = defaultdict(float)
         for word in dict.fromkeys(terms(text)):
             for key, value in self.postings.get(word, ()):
+                if allowed_ids is not None and key not in allowed_ids:
+                    continue
                 scores[key] += value
         return sorted(scores, key=lambda k: (-scores[k], k))[:limit]
 
-    def coverage(self, text: str) -> float:
+    def coverage(self, text: str, *, allowed_ids: frozenset[str] | None = None) -> float:
         """Share of the distinct query terms that occur anywhere in the catalog."""
         words = set(terms(text))
-        return sum(word in self.postings for word in words) / len(words) if words else 0.0
+        if not words:
+            return 0.0
+        if allowed_ids is None:
+            return sum(word in self.postings for word in words) / len(words)
+        if not allowed_ids:
+            return 0.0
+        matched = sum(
+            any(key in allowed_ids for key, _ in self.postings.get(word, ()))
+            for word in words
+        )
+        return matched / len(words)
 
 
 def page_key(hit: Hit) -> tuple[str, str]:

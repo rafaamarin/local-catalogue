@@ -188,3 +188,41 @@ impl Drop for BackendProcess {
         self.shutdown();
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn detects_unexpected_backend_crash_and_emits_exit_event() {
+        // Spawn our own test executable with Python flags (`-s -u -m ...`):
+        // Rust's test harness rejects them and exits immediately on macOS, Windows, and Linux.
+        let cfg = BackendLaunchConfig {
+            python_exe: std::env::current_exe().expect("current test exe"),
+            site_packages: None,
+            app_dir: std::env::temp_dir(),
+            example_dir: std::env::temp_dir(),
+            bundled: false,
+        };
+        let (tx, rx) = mpsc::channel::<BackendEvent>();
+        let proc = BackendProcess::spawn(&cfg, move |ev| {
+            let _ = tx.send(ev);
+        })
+        .expect("spawn child");
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let mut saw_exit = false;
+        while std::time::Instant::now() < deadline {
+            if let Ok(BackendEvent::Exited { code, .. }) =
+                rx.recv_timeout(Duration::from_millis(200))
+            {
+                assert_ne!(code, Some(0), "crashed child should report non-zero exit");
+                saw_exit = true;
+                break;
+            }
+        }
+        drop(proc);
+        assert!(saw_exit, "BackendProcess must notify UI when child crashes");
+    }
+}

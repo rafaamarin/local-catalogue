@@ -18,12 +18,13 @@ import shutil
 import uuid
 import warnings
 import tempfile
+from collections.abc import Callable
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from functools import lru_cache
 from pathlib import Path
-from threading import RLock
+from threading import Event, RLock
 
 import duckdb
 from filelock import FileLock, Timeout
@@ -323,9 +324,23 @@ def iter_catalog_files(data_dir: Path) -> list[Path]:
     return files
 
 
+class IndexCancelled(RuntimeError):
+    """Raised when an in-progress catalog build is cancelled before swap."""
+
+
+def _check_cancel(cancel_event: Event | None) -> None:
+    if cancel_event is not None and cancel_event.is_set():
+        raise IndexCancelled("Catalog indexing cancelled.")
+
+
 def collect_chunks(
     data_dir: Path,
     catalog_path: Path | None = None,
+    *,
+    source_files: dict[str, Path] | None = None,
+    cancel_event: Event | None = None,
+    progress_cb: Callable[[str, str, int, int], None] | None = None,
+    skip_errors: bool = False,
 ) -> tuple[list[Chunk], list[dict[str, object]], list[dict[str, object]], list[dict[str, object]]]:
     if catalog_path is None:
         catalog_path = ROOT / "data/processed/literature_catalog.csv"
@@ -337,15 +352,22 @@ def collect_chunks(
     indexed: list[dict[str, object]] = []
     skipped: list[dict[str, object]] = []
     empty_pages: list[dict[str, object]] = []
-    for path in iter_catalog_files(data_dir):
-        source = rel_path(path)
+    if source_files is not None:
+        items = [(source, Path(path)) for source, path in sorted(source_files.items())]
+    else:
+        items = [(rel_path(path), path) for path in iter_catalog_files(data_dir)]
+    total_files = len(items)
+    for file_idx, (source, path) in enumerate(items, start=1):
+        _check_cancel(cancel_event)
+        if progress_cb is not None:
+            progress_cb("extract", path.name, file_idx - 1, total_files)
         if path.name == ".DS_Store" or path.name.startswith("."):
             skipped.append({"path": source, "reason": "system file, not catalog content"})
             continue
         suffix = path.suffix.lower()
         try:
             if suffix == ".pdf":
-                if skipped_as_out_of_scope(path.name, catalog_path):
+                if source_files is None and skipped_as_out_of_scope(path.name, catalog_path):
                     skipped.append({"path": source, "reason": "out of scope"})
                     continue
                 file_chunks, empty = chunk_pdf(path, source)
@@ -373,6 +395,9 @@ def collect_chunks(
                 skipped.append({"path": source, "reason": f"unsupported suffix {suffix or '(none)'}"})
                 continue
         except Exception as exc:
+            if skip_errors:
+                skipped.append({"path": source, "reason": str(exc), "error": True})
+                continue
             raise RuntimeError(f"Could not index {source}: {exc}") from exc
         chunks.extend(file_chunks)
         indexed.append(
@@ -384,6 +409,8 @@ def collect_chunks(
             }
         )
         print(f"indexed {source} modality={modality} chunks={len(file_chunks)}")
+        if progress_cb is not None:
+            progress_cb("extract", path.name, file_idx, total_files)
     return chunks, indexed, skipped, empty_pages
 
 
@@ -561,23 +588,33 @@ def _embed_prepared(model: object, tokenizer: object, raws: list[str], torch: ob
     return pooled.cpu().tolist()
 
 
-def embed_texts(texts: list[str], *, prompt_name: str,
-                identity: Embedder | None = None) -> list[list[float]]:
+def embed_texts(
+    texts: list[str],
+    *,
+    prompt_name: str,
+    identity: Embedder | None = None,
+    cancel_event: Event | None = None,
+    progress_cb: Callable[[str, str, int, int], None] | None = None,
+) -> list[list[float]]:
     import torch
 
     if not texts:
         return []
+    _check_cancel(cancel_event)
     model, tokenizer = get_model(identity)
     prefix = EMBED_PREFIXES[prompt_name]
     groups = group_embed_indexes([len(text) for text in texts])
     rows: list[list[float] | None] = [None] * len(texts)
     done = 0
     for group in groups:
+        _check_cancel(cancel_event)
         raws = [_clip_embed_input(tokenizer, prefix + texts[index]) for index in group]
         vectors = _embed_prepared(model, tokenizer, raws, torch)
         for index, vector in zip(group, vectors):
             rows[index] = vector
         done += len(group)
+        if progress_cb is not None:
+            progress_cb("embed", f"{done}/{len(texts)} chunks", done, len(texts))
         if len(texts) > 16 and (done == len(texts) or done // 160 != (done - len(group)) // 160):
             print(f"embedded {done}/{len(texts)}", flush=True)
     return rows  # type: ignore[return-value]
@@ -824,8 +861,14 @@ def connect(read_only: bool = False) -> duckdb.DuckDBPyConnection:
         return _snapshot.db.cursor()
 
 
-def file_chunks(source_path: str) -> list[Hit]:
+def file_chunks(
+    source_path: str,
+    *,
+    allowed_sources: frozenset[str] | None = None,
+) -> list[Hit]:
     """Full stored text for one source. Similarity is 0. No embedding lookup."""
+    if allowed_sources is not None and source_path not in allowed_sources:
+        return []
     with read_cursor() as con:
         rows = con.execute(
             """
@@ -898,7 +941,17 @@ def require_current_index(manifest: dict) -> Embedder:
     return identity
 
 
-def input_fingerprints(data_dir: Path) -> dict[str, str]:
+def input_fingerprints(
+    data_dir: Path,
+    *,
+    source_files: dict[str, Path] | None = None,
+) -> dict[str, str]:
+    if source_files is not None:
+        return {
+            source: _file_hash(Path(path))
+            for source, path in sorted(source_files.items())
+            if Path(path).is_file()
+        }
     paths = iter_catalog_files(data_dir)
     scope = ROOT / "data/processed/literature_catalog.csv"
     if scope.is_file() and scope not in paths:
@@ -1050,13 +1103,25 @@ def index_catalog(
     data_dir: Path | None = None,
     *,
     force: bool = False,
+    source_files: dict[str, Path] | None = None,
+    cancel_event: Event | None = None,
+    progress_cb: Callable[[str, str, int, int], None] | None = None,
+    skip_errors: bool = False,
 ) -> dict[str, object]:
     if force and not rebuild:
         raise ValueError("force=True requires rebuild=True.")
     DB_PATH.parent.mkdir(parents=True, exist_ok=True)
     try:
         with FileLock(DB_PATH.parent / ".publish.lock", timeout=5):
-            return _index_catalog(rebuild, data_dir, force=force)
+            return _index_catalog(
+                rebuild,
+                data_dir,
+                force=force,
+                source_files=source_files,
+                cancel_event=cancel_event,
+                progress_cb=progress_cb,
+                skip_errors=skip_errors,
+            )
     except Timeout:
         raise RuntimeError("Another catalog build is in progress. Retry when it finishes.") from None
 
@@ -1066,14 +1131,19 @@ def _index_catalog(
     data_dir: Path | None,
     *,
     force: bool = False,
+    source_files: dict[str, Path] | None = None,
+    cancel_event: Event | None = None,
+    progress_cb: Callable[[str, str, int, int], None] | None = None,
+    skip_errors: bool = False,
 ) -> dict[str, object]:
+    _check_cancel(cancel_event)
     damaged = False
     manifest = None
     if DB_PATH.exists():
         try:
             manifest = read_manifest()
         except IndexDamaged:
-            if data_dir is None or not rebuild:
+            if (data_dir is None and source_files is None) or not rebuild:
                 raise
             damaged = True
     if manifest is not None and manifest.get("schema_version", 0) not in (0, INDEX_SCHEMA):
@@ -1085,13 +1155,27 @@ def _index_catalog(
         if manifest and isinstance(manifest.get("data_dir"), str) and manifest["data_dir"]
         else DATA_DIR
     )
-    inputs = input_fingerprints(data_dir)
+    inputs = (
+        input_fingerprints(data_dir, source_files=source_files)
+        if source_files is not None
+        else input_fingerprints(data_dir)
+    )
     if not force and manifest is not None and _is_catalog_current(manifest, data_dir, inputs):
         print(f"catalog up to date: reused {manifest['chunk_count']}, computed 0")
         return manifest
-    chunks, indexed, skipped, empty_pages = collect_chunks(data_dir)
+    collect_kwargs: dict[str, object] = {}
+    if source_files is not None:
+        collect_kwargs["source_files"] = source_files
+    if cancel_event is not None:
+        collect_kwargs["cancel_event"] = cancel_event
+    if progress_cb is not None:
+        collect_kwargs["progress_cb"] = progress_cb
+    if skip_errors:
+        collect_kwargs["skip_errors"] = True
+    chunks, indexed, skipped, empty_pages = collect_chunks(data_dir, **collect_kwargs)  # type: ignore[arg-type]
     if not chunks:
         raise RuntimeError(f"no chunks produced from {data_dir}")
+    _check_cancel(cancel_event)
     identity = embedding_identity(download=True)
     reusable = {} if (force or damaged) else _load_reusable_vectors(manifest, identity)
     missing_texts = list(dict.fromkeys(
@@ -1101,16 +1185,27 @@ def _index_catalog(
     computed_count = len(missing_texts)
     print(f"embeddings: reused {reused_count}, computed {computed_count} with {embedding_model()}")
     if missing_texts:
-        computed_vectors = embed_texts(
-            missing_texts,
-            prompt_name=DOCUMENT_PROMPT,
-            identity=identity,
-        )
+        _check_cancel(cancel_event)
+        if cancel_event is not None or progress_cb is not None:
+            computed_vectors = embed_texts(
+                missing_texts,
+                prompt_name=DOCUMENT_PROMPT,
+                identity=identity,
+                cancel_event=cancel_event,
+                progress_cb=progress_cb,
+            )
+        else:
+            computed_vectors = embed_texts(
+                missing_texts,
+                prompt_name=DOCUMENT_PROMPT,
+                identity=identity,
+            )
         if len(computed_vectors) != len(missing_texts):
             raise ValueError(
                 f"embed_texts returned {len(computed_vectors)} vectors for {len(missing_texts)} chunks"
             )
         reusable.update(zip(missing_texts, computed_vectors, strict=True))
+    _check_cancel(cancel_event)
     vectors = [reusable[chunk.chunk_text] for chunk in chunks]
     counts: dict[str, int] = {}
     for item in indexed:
@@ -1142,11 +1237,19 @@ def _index_catalog(
     with tempfile.TemporaryDirectory(dir=DB_PATH.parent) as tmp:
         staged = Path(tmp) / DB_PATH.name
         payload = json.dumps(manifest, indent=2, ensure_ascii=False) + "\n"
-        _build_database(staged, chunks, vectors, payload)
+        if progress_cb is not None:
+            progress_cb("publish", "Writing staged database", 0, 1)
+        _build_database(staged, chunks, vectors, payload, source_files=source_files)
         _validate_staged(staged, manifest)
         with staged.open("rb") as file:
             os.fsync(file.fileno())
-        if input_fingerprints(data_dir) != inputs:
+        _check_cancel(cancel_event)
+        current_inputs = (
+            input_fingerprints(data_dir, source_files=source_files)
+            if source_files is not None
+            else input_fingerprints(data_dir)
+        )
+        if current_inputs != inputs:
             raise RuntimeError("Catalog inputs changed during indexing. Retry the build.")
         _close_snapshot()
         if damaged:
@@ -1167,14 +1270,28 @@ def _index_catalog(
         except OSError:
             warnings.warn("Catalog published, but the inspection mirror could not be updated.", stacklevel=2)
     print(f"wrote {manifest['vector_db_path']} chunks={len(chunks)}")
+    if progress_cb is not None:
+        progress_cb("done", "Catalog published", 1, 1)
     return manifest
 
 
-def _build_database(path: Path, chunks: list[Chunk], vectors: list[list[float]], payload: str) -> None:
+def _build_database(
+    path: Path,
+    chunks: list[Chunk],
+    vectors: list[list[float]],
+    payload: str,
+    *,
+    source_files: dict[str, Path] | None = None,
+) -> None:
     from src.rag.images import index_pages
 
     with duckdb.connect(str(path)) as con:
-        index_pages(con, ROOT, {chunk.source_path for chunk in chunks if chunk.modality == "pdf"})
+        index_pages(
+            con,
+            ROOT,
+            {chunk.source_path for chunk in chunks if chunk.modality == "pdf"},
+            source_files=source_files,
+        )
         con.execute("CREATE TABLE catalog_metadata AS SELECT ? AS payload", [payload])
         con.execute(
             f"""
@@ -1276,7 +1393,28 @@ def hits_from_rows(rows: list[tuple[object, ...]]) -> list[Hit]:
     return hits
 
 
-def semantic_hits(con: duckdb.DuckDBPyConnection, vector: list[float], limit: int) -> list[Hit]:
+def semantic_hits(
+    con: duckdb.DuckDBPyConnection,
+    vector: list[float],
+    limit: int,
+    *,
+    allowed_sources: frozenset[str] | None = None,
+) -> list[Hit]:
+    if allowed_sources is not None:
+        if not allowed_sources:
+            return []
+        rows = con.execute(
+            f"""
+            SELECT chunk_id, source_path, modality, locator, chunk_text,
+                   array_cosine_similarity(embedding, ?::FLOAT[{EMBED_DIM}]) AS similarity
+            FROM chunks
+            WHERE source_path IN (SELECT unnest(?))
+            ORDER BY similarity DESC, chunk_id
+            LIMIT ?
+            """,
+            [vector, sorted(allowed_sources), limit],
+        ).fetchall()
+        return hits_from_rows(rows)
     rows = con.execute(
         f"""
         SELECT chunk_id, source_path, modality, locator, chunk_text,
@@ -1296,15 +1434,23 @@ def lexical_hits(
     required: list[str],
     wants_email: bool,
     limit: int,
+    *,
+    allowed_sources: frozenset[str] | None = None,
 ) -> list[Hit]:
+    if allowed_sources is not None and not allowed_sources:
+        return []
     if required:
         where = " AND ".join(["contains(chunk_text, ?)"] * len(required))
-        params: list[object] = [vector, *required, limit]
+        params: list[object] = [vector, *required]
     elif wants_email:
         where = "contains(chunk_text, '@')"
-        params = [vector, limit]
+        params = [vector]
     else:
         return []
+    if allowed_sources is not None:
+        where = f"({where}) AND source_path IN (SELECT unnest(?))"
+        params.append(sorted(allowed_sources))
+    params.append(limit)
     rows = con.execute(
         f"""
         SELECT chunk_id, source_path, modality, locator, chunk_text,
@@ -1329,16 +1475,35 @@ def name_phrases(question: str) -> list[str]:
     return found[:2]
 
 
-def _bm25_hits(con: duckdb.DuckDBPyConnection, question: str,
-               vector: list[float], depth: int) -> tuple[list[Hit], float]:
+def _bm25_hits(
+    con: duckdb.DuckDBPyConnection,
+    question: str,
+    vector: list[float],
+    depth: int,
+    *,
+    allowed_sources: frozenset[str] | None = None,
+) -> tuple[list[Hit], float]:
     """Return the BM25 ranking and the share of query terms the catalog contains."""
+    if allowed_sources is not None and not allowed_sources:
+        return [], 0.0
     current = _pinned.get()
     snapshot = current.snapshot if current else _snapshot
     assert snapshot is not None
     if snapshot.lexicon is None:
         texts = con.execute("SELECT chunk_id, chunk_text FROM chunks").fetchall()
         snapshot.lexicon = BM25.build(texts)
-    ids = snapshot.lexicon.search(question, depth)
+    allowed_ids: frozenset[str] | None = None
+    if allowed_sources is not None:
+        id_rows = con.execute(
+            "SELECT chunk_id FROM chunks WHERE source_path IN (SELECT unnest(?))",
+            [sorted(allowed_sources)],
+        ).fetchall()
+        allowed_ids = frozenset(str(r[0]) for r in id_rows)
+        if not allowed_ids:
+            return [], 0.0
+    ids = snapshot.lexicon.search(question, depth, allowed_ids=allowed_ids)
+    if not ids:
+        return [], snapshot.lexicon.coverage(question, allowed_ids=allowed_ids)
     rows = con.execute(
         f"""SELECT chunk_id, source_path, modality, locator, chunk_text,
                    array_cosine_similarity(embedding, ?::FLOAT[{EMBED_DIM}])
@@ -1346,7 +1511,9 @@ def _bm25_hits(con: duckdb.DuckDBPyConnection, question: str,
         [vector, ids],
     ).fetchall()
     matches = {hit.chunk_id: hit for hit in hits_from_rows(rows)}
-    return [matches[key] for key in ids], snapshot.lexicon.coverage(question)
+    return [matches[key] for key in ids if key in matches], snapshot.lexicon.coverage(
+        question, allowed_ids=allowed_ids
+    )
 
 
 _RATIO = re.compile(r"\b(?:fraction|ratio|proportion|porcentaje|proporción)\b", re.I)
@@ -1410,16 +1577,32 @@ def decide(question: str, ranked: list[Hit]) -> Decision:
     return Decision.LOW if warning_reason(question, ranked) else Decision.ANSWER
 
 
-def lookup(question: str, k: int) -> tuple[list[Hit], Decision]:
+def lookup(
+    question: str,
+    k: int,
+    *,
+    allowed_sources: frozenset[str] | None = None,
+) -> tuple[list[Hit], Decision]:
     """Apply the terminal policy after ranking, even for a one-hit display."""
-    ranked = retrieve(question, k=max(k, 3))
+    ranked = (
+        retrieve(question, k=max(k, 3))
+        if allowed_sources is None
+        else retrieve(question, k=max(k, 3), allowed_sources=allowed_sources)
+    )
     return ranked[:k], decide(question, ranked)
 
 
-def retrieve(question: str, k: int = 8) -> list[Hit]:
+def retrieve(
+    question: str,
+    k: int = 8,
+    *,
+    allowed_sources: frozenset[str] | None = None,
+) -> list[Hit]:
     """Return the raw ranking. The caller decides whether to answer."""
     if not DB_PATH.exists():
         raise FileNotFoundError("No index yet. Run: python -m src.rag index")
+    if allowed_sources is not None and not allowed_sources:
+        return []
     k = max(1, k)
     depth = max(k, 40)
     with catalog_read() as reading:
@@ -1428,12 +1611,16 @@ def retrieve(question: str, k: int = 8) -> list[Hit]:
             reading.manifest = read_manifest(con)
             reading.identity = require_current_index(reading.manifest)
         vector = cached_query_vector(question, identity=reading.identity)
-        dense = semantic_hits(con, vector, depth)
-        lexical, coverage = _bm25_hits(con, question, vector, depth)
+        dense = semantic_hits(con, vector, depth, allowed_sources=allowed_sources)
+        lexical, coverage = _bm25_hits(
+            con, question, vector, depth, allowed_sources=allowed_sources
+        )
         # Retain exact identifiers, paths and addresses even when punctuation
         # separates their terms in the lexical index.
         required, wants_email = query_needles(question)
-        exact = lexical_hits(con, vector, required, wants_email, k)
+        exact = lexical_hits(
+            con, vector, required, wants_email, k, allowed_sources=allowed_sources
+        )
         ordered = {hit.chunk_id: hit for hit in exact}
         ordered.update((hit.chunk_id, hit) for hit in lexical)
     # Terms the catalog lacks (another language, typos, jargon) dilute the BM25
@@ -1581,12 +1768,21 @@ def _operand_excerpt(anchor: Hit, candidate: Hit) -> Hit | None:
     return None
 
 
-def answer_question(question: str, k: int = 8) -> Answer:
+def answer_question(
+    question: str,
+    k: int = 8,
+    *,
+    allowed_sources: frozenset[str] | None = None,
+) -> Answer:
     from src.rag.session import split_query
 
     search = split_query(question).search_text
     with catalog_read() as catalog:
-        ranked = retrieve(search, k=max(k, 3))
+        ranked = (
+            retrieve(search, k=max(k, 3))
+            if allowed_sources is None
+            else retrieve(search, k=max(k, 3), allowed_sources=allowed_sources)
+        )
         decision = decide(search, ranked)
         hits = ranked[:k]
         grounded = supporting_hits(search, hits)
@@ -1595,8 +1791,16 @@ def answer_question(question: str, k: int = 8) -> Answer:
             notice = "\n".join(filter(None, (notice, _OPERAND_NOTICE)))
         if _OPERAND_NOTICE in notice and catalog.db is not None:
             anchor = grounded[0]
-            peers = [hit for hit in file_chunks(anchor.source_path)
-                     if hit.chunk_id != anchor.chunk_id and page_key(hit) == page_key(anchor)]
+            chunk_list = (
+                file_chunks(anchor.source_path)
+                if allowed_sources is None
+                else file_chunks(anchor.source_path, allowed_sources=allowed_sources)
+            )
+            peers = [
+                hit
+                for hit in chunk_list
+                if hit.chunk_id != anchor.chunk_id and page_key(hit) == page_key(anchor)
+            ]
             supporting = next((excerpt for peer in peers if (excerpt := _operand_excerpt(anchor, peer))), None)
             if supporting:
                 grounded = [anchor, supporting]
