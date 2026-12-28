@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <!-- Required for embedded CPython / PyTorch / DuckDB JIT and native extensions under Hardened Runtime -->
+    <key>com.apple.security.cs.allow-jit</key>
+    <true/>
+    <key>com.apple.security.cs.allow-unsigned-executable-memory</key>
+    <true/>
+    <!-- Outbound client access for localhost Ollama/llama.cpp/MLX, Hugging Face model downloads, and opt-in LAN servers -->
+    <key>com.apple.security.network.client</key>
+    <true/>
+</dict>
+</plist>

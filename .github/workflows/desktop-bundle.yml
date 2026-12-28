@@ -38,6 +38,15 @@ jobs:
       - name: Install Python 3.12 via uv
         run: uv python install 3.12
 
+      - name: Run Python desktop & CLI compatibility tests
+        run: |
+          uv sync --frozen --no-extra notebook
+          uv run --no-extra notebook python -m unittest \
+            tests/test_cli_compatibility.py \
+            tests/test_desktop_backend.py \
+            tests/test_desktop_contract.py \
+            tests/test_agent_contract.py
+
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
@@ -73,14 +82,15 @@ jobs:
           fi
           rune --version
 
-      - name: Check Rust formatting, clippy, and unit tests
+      - name: Check Rust formatting, clippy, unit tests, and accessibility
         working-directory: desktop
         run: |
           cargo fmt --check
           cargo clippy --all-targets -- -D warnings
           cargo test
+          rune check --a11y
 
-      - name: Headless Rune UI verification (snap & tree)
+      - name: Headless Rune UI verification (scenes + scripted interaction)
         working-directory: desktop
         shell: bash
         run: |
@@ -91,9 +101,16 @@ jobs:
             BIN="target/debug/local-catalogue-desktop"
           fi
           mkdir -p target/headless-out
-          "$BIN" --scene demo --snap target/headless-out/phase1-demo.png --tree target/headless-out/phase1-tree.json --settle --size 1120x680 --scale 2
-          test -s target/headless-out/phase1-demo.png
-          test -s target/headless-out/phase1-tree.json
+          "$BIN" --scene home --snap target/headless-out/home.png --tree target/headless-out/home.json --settle --size 1280x800
+          "$BIN" --scene notebook --snap target/headless-out/notebook.png --tree target/headless-out/notebook.json --settle --size 1320x820
+          "$BIN" --scene notebook --snap target/headless-out/notebook-narrow.png --tree target/headless-out/notebook-narrow.json --settle --size 760x680
+          "$BIN" --scene onboarding --snap target/headless-out/onboarding.png --tree target/headless-out/onboarding.json --settle --size 1100x800
+          "$BIN" --scene settings --snap target/headless-out/settings.png --tree target/headless-out/settings.json --settle --size 1280x820
+          "$BIN" --scene notebook --script scripts/headless_ui_smoke.json --at 1.5 --snap target/headless-out/smoke-en-light.png --tree target/headless-out/smoke-en-light.json --settle --size 1320x820
+          test -s target/headless-out/home.png
+          test -s target/headless-out/notebook.png
+          test -s target/headless-out/smoke-en-light.png
+          uv run --no-extra notebook python -c "import json; s = json.dumps(json.load(open('target/headless-out/smoke-en-light.json'))); assert 'Key metrics' in s and 'Sources' in s"
 
       - name: Stage relocatable Python backend
         run: uv run --no-extra notebook python scripts/stage_python_backend.py --out desktop/staged/backend
@@ -112,47 +129,68 @@ jobs:
       - name: Build release binary and package with rune bundle
         working-directory: desktop
         shell: bash
+        env:
+          # Optional code signing hooks (inactive unless repository secrets are configured; no releases published)
+          APPLE_SIGN_IDENTITY: ${{ secrets.APPLE_SIGN_IDENTITY }}
+          APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+          APPLE_NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
+          WINDOWS_SIGN_SHA1: ${{ secrets.WINDOWS_SIGN_SHA1 }}
+          WINDOWS_SIGN_TIMESTAMP_URL: ${{ secrets.WINDOWS_SIGN_TIMESTAMP_URL }}
         run: |
           export APPIMAGE_EXTRACT_AND_RUN=1
+          EXTRA_ARGS=()
+          if [ "${{ matrix.platform }}" = "macos" ]; then
+            EXTRA_ARGS+=(--entitlements entitlements.macos.plist)
+            if [ -n "${APPLE_SIGN_IDENTITY:-}" ]; then
+              EXTRA_ARGS+=(--sign)
+            fi
+          fi
+          if [ "${{ matrix.platform }}" = "windows" ] && [ -n "${WINDOWS_SIGN_SHA1:-}" ]; then
+            EXTRA_ARGS+=(--sign)
+          fi
           rune bundle \
             --format "${{ matrix.formats }}" \
             --category "${{ matrix.category }}" \
             --resource staged/backend:backend \
             --out-dir target/bundle \
-            --json
+            --json \
+            "${EXTRA_ARGS[@]}"
 
-      - name: Verify bundled Python backend runs from packaged app (macOS)
+      - name: Verify packaged app E2E with data-example/ and mock LLM server (macOS)
         if: matrix.platform == 'macos'
         shell: bash
         run: |
-          uv run --no-extra notebook python scripts/make_tiny_embed_model.py /tmp/tiny-embed-model
           APP_BIN="desktop/target/bundle/Local Catalogue.app/Contents/MacOS/local-catalogue-desktop"
           test -x "$APP_BIN"
-          LOCAL_CATALOGUE_DATA_DIR=/tmp/lc-macos-smoke RAG_EMBED_MODEL=/tmp/tiny-embed-model "$APP_BIN" --verify-bundled-backend
+          uv run --no-extra notebook python scripts/e2e_packaged_app.py --app-bin "$APP_BIN"
           ls -lh desktop/target/bundle/*.dmg
 
-      - name: Verify bundled Python backend runs from packaged app (Windows)
+      - name: Verify packaged app E2E with data-example/ and mock LLM server (Windows)
         if: matrix.platform == 'windows'
         shell: pwsh
         run: |
-          uv run --no-extra notebook python scripts/make_tiny_embed_model.py "$env:TEMP\tiny-embed-model"
-          $env:LOCAL_CATALOGUE_DATA_DIR = "$env:TEMP\lc-win-smoke"
-          $env:RAG_EMBED_MODEL = "$env:TEMP\tiny-embed-model"
-          & "desktop\target\bundle\local-catalogue-desktop-windows-x86_64\local-catalogue-desktop.exe" --verify-bundled-backend
+          $zip = Get-ChildItem desktop\target\bundle\*.zip | Select-Object -First 1
+          if (-not $zip) { throw "Expected Windows .zip bundle" }
+          $extractDir = Join-Path $env:TEMP "lc-win-zip-e2e"
+          if (Test-Path $extractDir) { Remove-Item -Recurse -Force $extractDir }
+          Expand-Archive -Path $zip.FullName -DestinationPath $extractDir
+          $appBin = Get-ChildItem $extractDir -Recurse -Filter "local-catalogue-desktop.exe" | Select-Object -First 1
+          if (-not $appBin) { throw "local-catalogue-desktop.exe not found inside extracted zip" }
+          uv run --no-extra notebook python scripts/e2e_packaged_app.py --app-bin $appBin.FullName
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Get-ChildItem desktop\target\bundle\*.zip, desktop\target\bundle\*.msix
 
-      - name: Verify bundled Python backend runs from packaged app (Linux)
+      - name: Verify packaged app E2E with data-example/ and mock LLM server (Linux)
         if: matrix.platform == 'linux'
         shell: bash
         run: |
-          uv run --no-extra notebook python scripts/make_tiny_embed_model.py /tmp/tiny-embed-model
           # 1) Verify installed .deb layout
           dpkg-deb -x desktop/target/bundle/*.deb /tmp/deb-extracted
-          LOCAL_CATALOGUE_DATA_DIR=/tmp/lc-deb-smoke RAG_EMBED_MODEL=/tmp/tiny-embed-model \
-            /tmp/deb-extracted/usr/bin/local-catalogue-desktop --verify-bundled-backend
+          uv run --no-extra notebook python scripts/e2e_packaged_app.py \
+            --app-bin /tmp/deb-extracted/usr/bin/local-catalogue-desktop
           # 2) Verify AppImage execution (extracted mode works without FUSE on CI runners)
           APPIMAGE="$(ls desktop/target/bundle/*.AppImage)"
           chmod +x "$APPIMAGE"
-          LOCAL_CATALOGUE_DATA_DIR=/tmp/lc-appimage-smoke RAG_EMBED_MODEL=/tmp/tiny-embed-model \
-            "$APPIMAGE" --appimage-extract-and-run --verify-bundled-backend
+          uv run --no-extra notebook python scripts/e2e_packaged_app.py \
+            --app-bin "$APPIMAGE" \
+            --extra-arg --appimage-extract-and-run

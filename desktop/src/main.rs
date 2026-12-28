@@ -17,7 +17,10 @@ use serde_json::json;
 
 use crate::backend::{BackendEvent, BackendProcess};
 use crate::paths::resolve_backend_config;
-use crate::protocol::{AskResult, IncomingFrame, IndexExampleResult, PingResult, ViewSourceResult};
+use crate::protocol::{
+    AskResult, BootstrapResult, ChatReply, IncomingFrame, IndexExampleResult, NotebookSource,
+    PingResult, ViewSourceResult,
+};
 use crate::state::DesktopState;
 use crate::ui::{on_key, view};
 
@@ -119,12 +122,259 @@ fn run_bundled_smoke_check() -> Result<(), String> {
     Ok(())
 }
 
+fn run_packaged_e2e_check(require_bundled: bool) -> Result<(), String> {
+    let cfg = resolve_backend_config()?;
+    if require_bundled && !cfg.bundled {
+        return Err(format!(
+            "Expected bundled Python backend, resolved unbundled: {}",
+            cfg.python_exe.display()
+        ));
+    }
+
+    let example_dir = std::env::var("LOCAL_CATALOGUE_E2E_EXAMPLE_DIR").map_err(|_| {
+        "LOCAL_CATALOGUE_E2E_EXAMPLE_DIR must be set for --e2e-packaged".to_string()
+    })?;
+    let mock_llm_url = std::env::var("LOCAL_CATALOGUE_MOCK_LLM_URL")
+        .map_err(|_| "LOCAL_CATALOGUE_MOCK_LLM_URL must be set for --e2e-packaged".to_string())?;
+    let mock_llm_model = std::env::var("LOCAL_CATALOGUE_MOCK_LLM_MODEL")
+        .unwrap_or_else(|_| "mock-local-writer".to_string());
+    let export_md = std::env::var("LOCAL_CATALOGUE_E2E_EXPORT_MD")
+        .map_err(|_| "LOCAL_CATALOGUE_E2E_EXPORT_MD must be set for --e2e-packaged".to_string())?;
+
+    let (tx, rx) = mpsc::channel::<BackendEvent>();
+    let proc = BackendProcess::spawn(&cfg, move |event| {
+        let _ = tx.send(event);
+    })?;
+
+    let recv_result = |expected_id: &str, timeout: Duration| -> Result<serde_json::Value, String> {
+        let deadline = std::time::Instant::now() + timeout;
+        loop {
+            let remaining = deadline
+                .checked_duration_since(std::time::Instant::now())
+                .ok_or_else(|| format!("Timed out waiting for response to {expected_id}"))?;
+            match rx.recv_timeout(remaining) {
+                Ok(BackendEvent::Frame(IncomingFrame::Progress { .. })) => continue,
+                Ok(BackendEvent::Frame(IncomingFrame::Result { id, result, .. }))
+                    if id == expected_id =>
+                {
+                    return Ok(result);
+                }
+                Ok(BackendEvent::Frame(IncomingFrame::Error { id, error, .. }))
+                    if id == expected_id =>
+                {
+                    return Err(format!("Backend error [{}]: {}", error.code, error.message));
+                }
+                Ok(BackendEvent::Frame(_)) => continue,
+                Ok(BackendEvent::ProtocolError(err)) => {
+                    return Err(format!("Protocol error: {err}"));
+                }
+                Ok(BackendEvent::Exited { code, stderr_tail }) => {
+                    return Err(format!(
+                        "Backend exited prematurely (code={code:?}): {stderr_tail}"
+                    ));
+                }
+                Err(err) => return Err(format!("Channel receive error: {err}")),
+            }
+        }
+    };
+
+    // 1. Bootstrap
+    let req_id = proc.send("bootstrap", json!({}))?;
+    let boot: BootstrapResult =
+        serde_json::from_value(recv_result(&req_id, Duration::from_secs(30))?)
+            .map_err(|e| format!("Invalid bootstrap result: {e}"))?;
+
+    // 2. Create notebook
+    let req_id = proc.send(
+        "notebooks.create",
+        json!({ "name": "Packaged E2E Notebook" }),
+    )?;
+    let created = recv_result(&req_id, Duration::from_secs(30))?;
+    let nb_id = created
+        .get("notebook_id")
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(|| "notebooks.create did not return notebook_id".to_string())?
+        .to_string();
+
+    // 3. Add data-example/ and reindex
+    let req_id = proc.send(
+        "sources.add",
+        json!({ "notebook_id": nb_id, "paths": [example_dir] }),
+    )?;
+    let _added = recv_result(&req_id, Duration::from_secs(30))?;
+
+    let req_id = proc.send("sources.reindex", json!({ "notebook_id": nb_id }))?;
+    let indexed = recv_result(&req_id, Duration::from_secs(180))?;
+    let chunk_count = indexed
+        .get("chunk_count")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(0);
+    if chunk_count == 0 {
+        return Err("Expected at least 1 chunk after reindexing data-example/".into());
+    }
+    let sources: Vec<NotebookSource> =
+        serde_json::from_value(indexed.get("sources").cloned().unwrap_or_else(|| json!([])))
+            .map_err(|e| format!("Invalid sources array: {e}"))?;
+    if sources.is_empty() {
+        return Err("Expected at least 1 source after adding data-example/".into());
+    }
+
+    // 4. Configure mock local OpenAI-compatible server and test connection
+    let req_id = proc.send(
+        "settings.update",
+        json!({
+            "settings": {
+                "llm_url": mock_llm_url,
+                "llm_model": mock_llm_model,
+                "allow_lan_llm": false,
+                "onboarding_complete": true,
+            }
+        }),
+    )?;
+    let _settings = recv_result(&req_id, Duration::from_secs(30))?;
+
+    let req_id = proc.send(
+        "models.test_writer",
+        json!({
+            "url": mock_llm_url,
+            "model": mock_llm_model,
+            "allow_lan": false,
+        }),
+    )?;
+    let tested = recv_result(&req_id, Duration::from_secs(30))?;
+    if tested.get("ok").and_then(serde_json::Value::as_bool) != Some(true) {
+        return Err(format!("models.test_writer failed: {tested}"));
+    }
+
+    // 5. Ask a grounded question through the mock server
+    let req_id = proc.send(
+        "chat.ask",
+        json!({
+            "notebook_id": nb_id,
+            "session": "default",
+            "question": "¿Qué cifra aparece en la nota de ejemplo?",
+            "search_only": false,
+        }),
+    )?;
+    let reply: ChatReply = serde_json::from_value(recv_result(&req_id, Duration::from_secs(60))?)
+        .map_err(|e| format!("Invalid chat.ask reply: {e}"))?;
+    let first = reply
+        .citations
+        .first()
+        .ok_or_else(|| "Expected at least one citation in chat.ask reply".to_string())?;
+    if !reply.answer.contains("17") {
+        return Err(format!(
+            "Expected grounded figure '17' in chat.ask answer, got: {}",
+            reply.answer
+        ));
+    }
+
+    // 6. Open cited passage in viewer
+    let req_id = proc.send(
+        "viewer.open_citation",
+        json!({
+            "notebook_id": nb_id,
+            "source_id": first.source_id,
+            "locator": first.locator,
+            "highlight": first.quote,
+            "saved_snippet": first.passage,
+        }),
+    )?;
+    let viewed: ViewSourceResult =
+        serde_json::from_value(recv_result(&req_id, Duration::from_secs(30))?)
+            .map_err(|e| format!("Invalid viewer.open_citation result: {e}"))?;
+    let viewed_title = match viewed {
+        ViewSourceResult::Text { title, .. } | ViewSourceResult::Pdf { title, .. } => title,
+    };
+
+    // 7. Disable all sources -> verify backend blocks chat without calling mock server
+    for src in &sources {
+        let req_id = proc.send(
+            "sources.set_enabled",
+            json!({
+                "notebook_id": nb_id,
+                "source_id": src.source_id,
+                "enabled": false,
+            }),
+        )?;
+        let _ = recv_result(&req_id, Duration::from_secs(30))?;
+    }
+    let req_id = proc.send(
+        "chat.ask",
+        json!({
+            "notebook_id": nb_id,
+            "session": "default",
+            "question": "Should not reach model when 0 sources enabled",
+            "search_only": false,
+        }),
+    )?;
+    let blocked: ChatReply = serde_json::from_value(recv_result(&req_id, Duration::from_secs(30))?)
+        .map_err(|e| format!("Invalid zero-sources chat reply: {e}"))?;
+    let no_sources_blocked = blocked.kind == "no_sources"
+        || blocked.kind == "no_sources_selected"
+        || blocked.notices.iter().any(|n| {
+            n.to_lowercase().contains("no indexed sources") || n.to_lowercase().contains("fuente")
+        });
+    if !no_sources_blocked {
+        return Err(format!(
+            "Expected no_sources_selected when all sources disabled, got kind={} notices={:?}",
+            blocked.kind, blocked.notices
+        ));
+    }
+
+    // 8. Save note and export Markdown
+    let req_id = proc.send(
+        "notes.save",
+        json!({
+            "notebook_id": nb_id,
+            "title": "Sample E2E Note",
+            "content": reply.answer,
+        }),
+    )?;
+    let _saved_note = recv_result(&req_id, Duration::from_secs(30))?;
+
+    let req_id = proc.send(
+        "notes.export_markdown",
+        json!({
+            "notebook_id": nb_id,
+            "out_path": export_md,
+        }),
+    )?;
+    let _exported = recv_result(&req_id, Duration::from_secs(30))?;
+
+    proc.shutdown();
+    println!(
+        "{}",
+        json!({
+            "ok": true,
+            "bundled": cfg.bundled,
+            "python": boot.python_version,
+            "chunks": chunk_count,
+            "citation_count": reply.citations.len(),
+            "viewed": viewed_title,
+            "no_sources_blocked": no_sources_blocked,
+        })
+    );
+    Ok(())
+}
+
 fn main() {
-    if std::env::args().any(|arg| arg == "--verify-bundled-backend") {
+    let args: Vec<String> = std::env::args().collect();
+    if args.iter().any(|arg| arg == "--verify-bundled-backend") {
         match run_bundled_smoke_check() {
             Ok(()) => std::process::exit(0),
             Err(err) => {
                 eprintln!("Bundled backend smoke check failed: {err}");
+                std::process::exit(1);
+            }
+        }
+    }
+    if args.iter().any(|arg| arg == "--e2e-packaged") {
+        let require_bundled = args.iter().any(|arg| arg == "--require-bundled");
+        match run_packaged_e2e_check(require_bundled) {
+            Ok(()) => std::process::exit(0),
+            Err(err) => {
+                eprintln!("Packaged E2E check failed: {err}");
                 std::process::exit(1);
             }
         }
