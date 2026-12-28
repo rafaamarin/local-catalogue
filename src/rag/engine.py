@@ -1026,7 +1026,7 @@ def _preserve_damaged() -> None:
         if path.is_file():
             saved = target / path.name
             shutil.copyfile(path, saved)
-            with saved.open("rb") as file:
+            with saved.open("r+b") as file:
                 os.fsync(file.fileno())
     _sync_directory(target)
     _sync_directory(target.parent)
@@ -1241,7 +1241,7 @@ def _index_catalog(
             progress_cb("publish", "Writing staged database", 0, 1)
         _build_database(staged, chunks, vectors, payload, source_files=source_files)
         _validate_staged(staged, manifest)
-        with staged.open("rb") as file:
+        with staged.open("r+b") as file:
             os.fsync(file.fileno())
         _check_cancel(cancel_event)
         current_inputs = (
